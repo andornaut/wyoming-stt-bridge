@@ -15,6 +15,12 @@ allow = [
     "Zlib",
 ]
 
+# Mozilla root certificate data is distributed under CDLA-Permissive-2.0.
+# https://github.com/rustls/webpki-roots#license
+exceptions = [
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
+
 # The workspace crate has publish = false. Check licenses of every dependency.
 [licenses.private]
 ignore = true
