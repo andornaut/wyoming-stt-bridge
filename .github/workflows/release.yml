@@ -13,14 +13,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  attributions:
+    uses: ./.github/workflows/ai-attributions.yml
+
   test:
     uses: ./.github/workflows/test.yml
 
   publish-image:
     name: Publish image
     if: github.repository == 'andornaut/wyoming-stt-bridge'
-    needs: test
+    needs: [attributions, test]
     runs-on: ubuntu-latest
+    # Capped well under the six-hour default: a job still running at its
+    # timeout has hung rather than failed within its build or publish limit.
     timeout-minutes: 20
     permissions:
       contents: read
@@ -49,7 +54,7 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
 
       - name: Set up Docker
-        uses: docker/setup-docker-action@v5.7.0
+        uses: docker/setup-docker-action@v5.8.0
         with:
           version: v29.10.2
 
