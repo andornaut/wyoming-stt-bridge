@@ -66,7 +66,7 @@ timeout --foreground "${CHECK_TIMEOUT_SECONDS:-900}" docker run --rm \
     --tmpfs "/scratch:rw,exec,nosuid,size=${CHECK_SCRATCH_SIZE:-4g},mode=1777" \
     --tmpfs /tmp:rw,nosuid,size=128m,mode=1777 \
     --env HOME=/tmp --env TMPDIR=/tmp --workdir /scratch --entrypoint /bin/sh \
-    "${image}" -ec 'cp -R /source/. /scratch; exec ./tests/native/check' || status=$?
+    "${image}" -ec 'mkdir /scratch/work; cp -R /source/. /scratch/work; cd /scratch/work; exec ./tests/native/check' || status=$?
 
 if [[ $(fingerprint) != "${before}" ]]; then
     printf 'Checkout changed during checks; results discarded.\n' >&2
