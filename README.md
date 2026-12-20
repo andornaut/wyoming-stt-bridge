@@ -14,10 +14,11 @@ and sends it to [Wyoming OpenAI Gateway](https://github.com/Archmonger/Wyoming-O
 
 The JSON endpoint accepts requests regardless of the Content-Type header, as
 required by SillyTavern's speech recognition extension. The audio file can be
-WAV, WebM/Opus, Ogg/Opus or streaming MP4/AAC (fragmented or fast-start).
-Files requiring random access during decoding return HTTP 422. The adapter
-holds audio in memory, invokes FFmpeg through pipes and forwards a finite WAV
-file to the gateway. The prompt is forwarded when present, but gateway v0.2.1
+WAV, WebM/Opus, Ogg/Opus or MP4/AAC, including fragmented, fast-start and
+files with metadata at the end. The adapter supplies the bounded upload to
+FFmpeg through a sealed anonymous memory-backed input descriptor on Linux and
+forwards a finite PCM WAV file to the gateway. The additional input copy is
+bounded by `MAX_BODY_BYTES` for each active transcription. The prompt is forwarded when present, but gateway v0.2.1
 does not expose prompt-based transcription.
 
 ## Configuration
@@ -38,12 +39,24 @@ private container network with Wyoming OpenAI Gateway v0.2.1.
 | `MAX_UPSTREAM_RESPONSE_BYTES` | `1048576` | Maximum gateway response size (1 MiB) |
 
 Oversized requests and audio that exceeds the duration limit are rejected.
-The bridge disables upstream redirects and limits FFmpeg to pipe input and
-output. It does not log audio or transcripts. Keep it on a private network.
+The bridge disables upstream redirects and restricts FFmpeg to its inherited
+input descriptor and output pipe. Uploads, decoding and upstream requests share
+the request concurrency limit. Cancellation stops decoding and reaps the child
+process. Deadlines bound processing when a disconnect has yet to be observed.
+Keep the bridge on a private network.
+
+## Diagnostics
+
+Each transcription request produces a JSON event on standard error containing
+its fixed route identifier, HTTP status, duration in milliseconds and outcome.
+If the request future is cancelled, the status is `null`. Audio, transcripts, prompts,
+language values, filenames, request headers and upstream response bodies are
+excluded from diagnostics.
 
 ## Build and test
 
-Build the nonroot container image from the checkout:
+Build the nonroot container image from the checkout. The Dockerfiles pin their
+base image manifests by digest:
 
 ```sh
 docker build -t wyoming-stt-bridge:local .
