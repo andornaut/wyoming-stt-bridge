@@ -1,15 +1,9 @@
 """Synthetic audio, mock HTTP transport and subprocess helpers for integration tests."""
 
 import base64
-from contextlib import contextmanager, nullcontext
-from email import policy
-from email.parser import BytesParser
-from http.client import HTTPConnection, HTTPResponse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import fcntl
 import json
 import os
-from pathlib import Path
 import shutil
 import socket
 import struct
@@ -19,7 +13,12 @@ import tempfile
 import textwrap
 import threading
 import time
-
+from contextlib import contextmanager, nullcontext
+from email import policy
+from email.parser import BytesParser
+from http.client import HTTPConnection, HTTPResponse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 TRANSCRIPT = "synthetic transcription"
 SILLY_TAVERN = "/api/extra/transcribe"
@@ -30,10 +29,25 @@ _BOUNDARY = "synthetic-audio-boundary"
 
 def _audio(path, duration, *options):
     subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-         "-t", str(duration), "-ac", "2", *options, str(path)],
-        check=True, timeout=20,
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            str(duration),
+            "-ac",
+            "2",
+            *options,
+            str(path),
+        ],
+        check=True,
+        timeout=20,
     )
     return path.read_bytes()
 
@@ -46,8 +60,9 @@ def audio_fixtures():
             "WebM/Opus": _audio(path / "audio.webm", 0.15, "-c:a", "libopus"),
             "Ogg/Opus": _audio(path / "audio.ogg", 0.15, "-c:a", "libopus"),
             "MP4/AAC": _audio(path / "audio.mp4", 0.15, "-c:a", "aac", "-movflags", "+faststart"),
-            "Fragmented MP4/AAC": _audio(path / "fragmented.mp4", 0.15, "-c:a", "aac",
-                                        "-movflags", "+empty_moov+frag_keyframe"),
+            "Fragmented MP4/AAC": _audio(
+                path / "fragmented.mp4", 0.15, "-c:a", "aac", "-movflags", "+empty_moov+frag_keyframe"
+            ),
         }
         long_audio = _audio(path / "long.ogg", 2, "-c:a", "libopus")
         # Late MP4 metadata requires backward seeks once the file exceeds
@@ -73,10 +88,12 @@ def request_with_content_type(address, path, body=None, content_type=None):
 
 
 def json_audio(data, prompt="synthetic prompt"):
-    return json.dumps({
-        "audio_data": base64.b64encode(data).decode("ascii"),
-        "prompt": prompt,
-    }).encode()
+    return json.dumps(
+        {
+            "audio_data": base64.b64encode(data).decode("ascii"),
+            "prompt": prompt,
+        }
+    ).encode()
 
 
 def json_speech(text, model, voice, **options):
@@ -86,14 +103,35 @@ def json_speech(text, model, voice, **options):
 def mp3_samples(data):
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", "pipe:0"],
-        input=data, capture_output=True, check=True, timeout=20,
+        input=data,
+        capture_output=True,
+        check=True,
+        timeout=20,
     )
     if json.loads(probe.stdout)["streams"] != [{"codec_name": "mp3", "codec_type": "audio"}]:
         raise AssertionError("Speech response is not MP3 audio")
     decoded = subprocess.run(
-        ["ffmpeg", "-v", "error", "-xerror", "-f", "mp3", "-i", "pipe:0",
-         "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"],
-        input=data, capture_output=True, check=True, timeout=20,
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-xerror",
+            "-f",
+            "mp3",
+            "-i",
+            "pipe:0",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        input=data,
+        capture_output=True,
+        check=True,
+        timeout=20,
     )
     return decoded.stdout
 
@@ -105,11 +143,14 @@ def multipart_audio(data, **fields):
     ]
     # The adapter must identify the container from its bytes. Filename and MIME
     # are deliberately uninformative, including for an actual WAV input.
-    parts.extend([
-        f'--{_BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="blob"\r\n'
-        'Content-Type: application/octet-stream\r\n\r\n'.encode(),
-        data, f"\r\n--{_BOUNDARY}--\r\n".encode(),
-    ])
+    parts.extend(
+        [
+            f'--{_BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="blob"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n".encode(),
+            data,
+            f"\r\n--{_BOUNDARY}--\r\n".encode(),
+        ]
+    )
     return b"".join(parts), f"multipart/form-data; boundary={_BOUNDARY}"
 
 
@@ -154,7 +195,11 @@ class _Handler(BaseHTTPRequestHandler):
         if speech:
             status, content, content_type = 200, self.server.speech_audio, "audio/wav"
         else:
-            status, content, content_type = 200, json.dumps({"text": TRANSCRIPT, "extra": True}).encode(), "application/json"
+            status, content, content_type = (
+                200,
+                json.dumps({"text": TRANSCRIPT, "extra": True}).encode(),
+                "application/json",
+            )
         if mode == "redirect":
             status, content = 307, b""
         elif mode in ("oversized", "oversized_chunked", "oversized_close_delimited") and not speech:
@@ -181,7 +226,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if mode == "oversized_chunked":
                 for offset in range(0, len(content), 256):
-                    chunk = content[offset:offset + 256]
+                    chunk = content[offset : offset + 256]
                     self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
@@ -209,8 +254,10 @@ def bridge(binary, upstream, *, overrides=None, diagnostics=None):
         "MAX_UPSTREAM_RESPONSE_BYTES": "1024",
         **(overrides or {}),
     }
-    with (diagnostics.open("wb") if diagnostics is not None else nullcontext()) as stderr, \
-            subprocess.Popen([binary], env=environment, stderr=stderr) as process:
+    with (
+        diagnostics.open("wb") if diagnostics is not None else nullcontext() as stderr,
+        subprocess.Popen([binary], env=environment, stderr=stderr) as process,
+    ):
         try:
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -239,8 +286,12 @@ def raw_upload(address, route, payload, content_type=None, *, partial=False):
     # Hyper sends 100 Continue when the request handler polls the body. The
     # interim response confirms the request owns a permit before we stall it.
     with socket.create_connection(address, timeout=15) as connection:
-        headers = [f"POST {route} HTTP/1.1", f"Host: {address[0]}:{address[1]}",
-                   "Expect: 100-continue", f"Content-Length: {len(payload)}"]
+        headers = [
+            f"POST {route} HTTP/1.1",
+            f"Host: {address[0]}:{address[1]}",
+            "Expect: 100-continue",
+            f"Content-Length: {len(payload)}",
+        ]
         if content_type is not None:
             headers.append(f"Content-Type: {content_type}")
         connection.sendall(("\r\n".join(headers) + "\r\n\r\n").encode())
@@ -286,7 +337,9 @@ def stall_first_decoder():
         path = Path(directory)
         marker = path / "pid"
         shim = path / "ffmpeg"
-        shim.write_text(f"#!{sys.executable}\n" + textwrap.dedent("""\
+        shim.write_text(
+            f"#!{sys.executable}\n"
+            + textwrap.dedent("""\
             import fcntl
             import json
             import os
@@ -306,18 +359,24 @@ def stall_first_decoder():
             }))
             pending.replace(marker)
             time.sleep(60)
-            """))
+            """)
+        )
         shim.chmod(0o700)
-        yield {
-            "PATH": f"{path}{os.pathsep}{os.environ['PATH']}",
-            "TEST_DECODER_PID": str(marker),
-            "TEST_REAL_FFMPEG": shutil.which("ffmpeg"),
-        }, marker
+        yield (
+            {
+                "PATH": f"{path}{os.pathsep}{os.environ['PATH']}",
+                "TEST_DECODER_PID": str(marker),
+                "TEST_REAL_FFMPEG": shutil.which("ffmpeg"),
+            },
+            marker,
+        )
 
 
 def decoder_pid(marker):
-    decoder = wait_until(lambda: json.loads(marker.read_text()) if marker.exists() else None,
-                         "FFmpeg child with seekable, sealed input to start")
+    decoder = wait_until(
+        lambda: json.loads(marker.read_text()) if marker.exists() else None,
+        "FFmpeg child with seekable, sealed input to start",
+    )
     if decoder["input_position"] != 0:
         raise AssertionError("Decoder input is not positioned at the start")
     expected_seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL

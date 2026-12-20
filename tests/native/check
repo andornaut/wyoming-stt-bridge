@@ -2,6 +2,9 @@
 set -eu
 export CARGO_HOME=/scratch/cargo CARGO_TARGET_DIR=/scratch/target
 
+ruff check --no-cache .
+ruff format --no-cache --check .
+
 cargo fetch --locked
 cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings

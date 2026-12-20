@@ -37,10 +37,12 @@ def main():
             wait_until(healthy, "production image HTTP health", seconds=15)
             body, content_type = multipart_audio(tail_moov, model="auto", language="fr")
             status, response = request(("bridge", 8080), OPENAI, body, content_type)
-            assert status == 200 and json.loads(response) == {"text": TRANSCRIPT}
+            assert status == 200
+            assert json.loads(response) == {"text": TRANSCRIPT}
             assert len(upstream.calls) == 1
             path, message = upstream.calls[0]
-            assert path == OPENAI and message.is_multipart()
+            assert path == OPENAI
+            assert message.is_multipart()
             parts = {part.get_param("name", header="Content-Disposition"): part for part in message.iter_parts()}
             assert parts["language"].get_payload(decode=True) == b"fr"
             assert parts["model"].get_payload(decode=True) == b"auto"
@@ -54,16 +56,27 @@ def main():
 
             text, model, voice = "Synthetic speech", "tts-1", "en_US-amy-medium"
             payload = json_speech(text, model, voice, response_format="mp3")
-            status, content_type, response = request_with_content_type(("bridge", 8080), SPEECH, payload, "application/json")
-            assert status == 200 and content_type == "audio/mpeg" and response
+            status, content_type, response = request_with_content_type(
+                ("bridge", 8080), SPEECH, payload, "application/json"
+            )
+            assert status == 200
+            assert content_type == "audio/mpeg"
+            assert response
             samples = mp3_samples(response)
-            assert len(samples) % 2 == 0 and 1500 < len(samples) // 2 < 5000
+            assert len(samples) % 2 == 0
+            assert 1500 < len(samples) // 2 < 5000
             assert samples != b"\0" * len(samples)
             assert len(upstream.calls) == 2
-            assert upstream.calls[1] == (SPEECH, {
-                "input": text, "model": model, "voice": voice,
-                "response_format": "wav", "stream": False,
-            })
+            assert upstream.calls[1] == (
+                SPEECH,
+                {
+                    "input": text,
+                    "model": model,
+                    "voice": voice,
+                    "response_format": "wav",
+                    "stream": False,
+                },
+            )
         finally:
             upstream.shutdown()
             thread.join()

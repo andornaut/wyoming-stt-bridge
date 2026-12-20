@@ -1,16 +1,16 @@
 """Exercise the release binary and actual FFmpeg formats against a local HTTP mock."""
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
 import io
 import json
-from pathlib import Path
 import struct
 import sys
 import tempfile
 import threading
 import unittest
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from support import (
     OPENAI,
@@ -150,8 +150,15 @@ class Integration(unittest.TestCase):
                 self.assertEqual(self.upstream.calls, [])
 
     def test_gateway_failure_redirect_invalid_json_and_oversized_response(self):
-        for mode in ("failure", "redirect", "invalid", "oversized", "oversized_chunked",
-                     "oversized_close_delimited", "timeout"):
+        for mode in (
+            "failure",
+            "redirect",
+            "invalid",
+            "oversized",
+            "oversized_chunked",
+            "oversized_close_delimited",
+            "timeout",
+        ):
             with self.subTest(mode=mode):
                 self.upstream.calls.clear()
                 self.upstream.mode = mode
@@ -177,7 +184,6 @@ class Integration(unittest.TestCase):
                 self.upstream.release.set()
             self.assert_transcript(first.result())
         self.assertEqual(len(self.upstream.calls), 1)
-
 
     def assert_permit_recovers(self, address, payload):
         def probe():
@@ -219,14 +225,17 @@ class Integration(unittest.TestCase):
             with self.subTest(ffmpeg_timeout=ffmpeg_timeout, request_timeout=request_timeout):
                 self.upstream.calls.clear()
                 with stall_first_decoder() as (environment, marker):
-                    overrides = {**environment, "REQUEST_TIMEOUT_SECONDS": str(request_timeout),
-                                 "FFMPEG_TIMEOUT_SECONDS": str(ffmpeg_timeout)}
+                    overrides = {
+                        **environment,
+                        "REQUEST_TIMEOUT_SECONDS": str(request_timeout),
+                        "FFMPEG_TIMEOUT_SECONDS": str(ffmpeg_timeout),
+                    }
                     with bridge(BINARY, self.upstream, overrides=overrides) as address:
                         with ThreadPoolExecutor() as executor:
                             pending = executor.submit(request, address, SILLY_TAVERN, payload)
                             pid = decoder_pid(marker)
                             self.assertEqual(pending.result()[0], 504)
-                        wait_until(lambda: child_reaped(pid), "timed-out FFmpeg child to be reaped")
+                        wait_until(lambda pid=pid: child_reaped(pid), "timed-out FFmpeg child to be reaped")
                         self.assertEqual(self.upstream.calls, [])
                         self.assert_transcript(request(address, SILLY_TAVERN, payload))
                         self.assertEqual(len(self.upstream.calls), 1)
@@ -275,8 +284,14 @@ class Integration(unittest.TestCase):
                     abort_connection(connection)
                 self.assert_permit_recovers(address, payload)
             contents = diagnostics.read_text()
-        for secret in ("synthetic private prompt", "fr-private", TRANSCRIPT, "synthetic private error",
-                       "synthetic private invalid JSON", base64.b64encode(self.formats["WAV"]).decode()):
+        for secret in (
+            "synthetic private prompt",
+            "fr-private",
+            TRANSCRIPT,
+            "synthetic private error",
+            "synthetic private invalid JSON",
+            base64.b64encode(self.formats["WAV"]).decode(),
+        ):
             self.assertNotIn(secret, contents)
         events = [json.loads(line) for line in contents.splitlines()]
         observed = []
@@ -287,10 +302,14 @@ class Integration(unittest.TestCase):
             self.assertGreaterEqual(event["duration_ms"], 0)
             observed.append((event["route"], event["status"], event["outcome"]))
         required = [
-            ("sillytavern", 200, "success"), ("openai", 200, "success"),
-            ("sillytavern", 400, "bad_request"), ("sillytavern", 422, "invalid_audio"),
-            ("sillytavern", 413, "limit_exceeded"), ("sillytavern", 502, "upstream_error"),
-            ("sillytavern", 504, "timeout"), ("sillytavern", 503, "overload"),
+            ("sillytavern", 200, "success"),
+            ("openai", 200, "success"),
+            ("sillytavern", 400, "bad_request"),
+            ("sillytavern", 422, "invalid_audio"),
+            ("sillytavern", 413, "limit_exceeded"),
+            ("sillytavern", 502, "upstream_error"),
+            ("sillytavern", 504, "timeout"),
+            ("sillytavern", 503, "overload"),
             ("sillytavern", 200, "success"),
         ]
         for expected in required:
@@ -301,9 +320,9 @@ class Integration(unittest.TestCase):
         # produce overload events, one per completed request.
         cancelled = [("sillytavern", 400, "bad_request"), ("sillytavern", None, "cancelled")]
         self.assertEqual(sum(event in cancelled for event in observed), 1)
-        self.assertTrue(all(event in cancelled or event == ("sillytavern", 503, "overload")
-                            for event in observed), observed)
-
+        self.assertTrue(
+            all(event in cancelled or event == ("sillytavern", 503, "overload") for event in observed), observed
+        )
 
     def assert_mp3(self, response):
         status, content_type, data = response
@@ -318,10 +337,21 @@ class Integration(unittest.TestCase):
         return data
 
     def assert_speech_forwarded(self, text, model, voice, *, path=SPEECH):
-        self.assertEqual(self.upstream.calls, [(path, {
-            "input": text, "model": model, "voice": voice,
-            "response_format": "wav", "stream": False,
-        })])
+        self.assertEqual(
+            self.upstream.calls,
+            [
+                (
+                    path,
+                    {
+                        "input": text,
+                        "model": model,
+                        "voice": voice,
+                        "response_format": "wav",
+                        "stream": False,
+                    },
+                )
+            ],
+        )
         self.upstream.calls.clear()
 
     def test_speech_preserves_voice_model_and_text_and_returns_mp3(self):
@@ -353,10 +383,8 @@ class Integration(unittest.TestCase):
         cases = [b"not json", b"{}", json.dumps([]).encode()]
         for field in valid:
             cases.append(json.dumps({key: value for key, value in valid.items() if key != field}).encode())
-            for invalid in ("", " \t", None, 123):
-                cases.append(json.dumps({**valid, field: invalid}).encode())
-        for fmt in ("wav", "opus", "MP3", "", 123):
-            cases.append(json.dumps({**valid, "response_format": fmt}).encode())
+            cases.extend(json.dumps({**valid, field: invalid}).encode() for invalid in ("", " \t", None, 123))
+        cases.extend(json.dumps({**valid, "response_format": fmt}).encode() for fmt in ("wav", "opus", "MP3", "", 123))
         for payload in cases:
             with self.subTest(payload=payload):
                 self.assertEqual(request(self.address, SPEECH, payload, "application/json")[0], 400)
@@ -370,7 +398,9 @@ class Integration(unittest.TestCase):
         # The limit measures the decoded UTF-8 text, not JSON escaping or characters.
         text = "é" * (81920 // 2)
         model, voice = "tts-1", "en_US-amy-medium"
-        self.assert_mp3(request_with_content_type(self.address, SPEECH, json_speech(text, model, voice), "application/json"))
+        self.assert_mp3(
+            request_with_content_type(self.address, SPEECH, json_speech(text, model, voice), "application/json")
+        )
         self.assert_speech_forwarded(text, model, voice)
         oversized = json_speech(text + "é", model, voice)
         self.assertEqual(request(self.address, SPEECH, oversized, "application/json")[0], 413)
@@ -409,8 +439,10 @@ class Integration(unittest.TestCase):
     def test_speech_and_transcription_share_concurrency_limit(self):
         speech = json_speech("Synthetic speech", "tts-1", "en_US-amy-medium")
         transcription = json_audio(self.formats["WAV"])
-        routes = [(SPEECH, speech, "application/json", self.assert_mp3),
-                  (SILLY_TAVERN, transcription, None, lambda response: self.assert_transcript((response[0], response[2])))]
+        routes = [
+            (SPEECH, speech, "application/json", self.assert_mp3),
+            (SILLY_TAVERN, transcription, None, lambda response: self.assert_transcript((response[0], response[2]))),
+        ]
         for first, second in (routes, routes[::-1]):
             first_route, first_body, first_type, assert_first = first
             second_route, second_body, second_type, assert_second = second
@@ -420,7 +452,9 @@ class Integration(unittest.TestCase):
                 self.upstream.release.clear()
                 self.upstream.calls.clear()
                 with ThreadPoolExecutor() as executor:
-                    pending = executor.submit(request_with_content_type, self.address, first_route, first_body, first_type)
+                    pending = executor.submit(
+                        request_with_content_type, self.address, first_route, first_body, first_type
+                    )
                     try:
                         self.assertTrue(self.upstream.entered.wait(timeout=5))
                         self.assertEqual(request(self.address, "/health")[0], 200)
@@ -470,7 +504,9 @@ class Integration(unittest.TestCase):
         payload = json_speech(text, model, voice)
         with tempfile.TemporaryDirectory() as directory:
             diagnostics = Path(directory) / "speech.jsonl"
-            with bridge(BINARY, self.upstream, overrides={"MAX_SPEECH_INPUT_BYTES": "64"}, diagnostics=diagnostics) as address:
+            with bridge(
+                BINARY, self.upstream, overrides={"MAX_SPEECH_INPUT_BYTES": "64"}, diagnostics=diagnostics
+            ) as address:
                 audio = self.assert_mp3(request_with_content_type(address, SPEECH, payload, "application/json"))
                 self.assertEqual(request(address, SPEECH, b"{", "application/json")[0], 400)
                 oversized = json_speech(text * 3, model, voice)
@@ -480,8 +516,14 @@ class Integration(unittest.TestCase):
                 self.upstream.mode = "timeout"
                 self.assertEqual(request(address, SPEECH, payload, "application/json")[0], 504)
             contents = diagnostics.read_text()
-        for private in (text, voice, model, "synthetic private error", base64.b64encode(audio).decode(),
-                        base64.b64encode(self.formats["WAV"]).decode()):
+        for private in (
+            text,
+            voice,
+            model,
+            "synthetic private error",
+            base64.b64encode(audio).decode(),
+            base64.b64encode(self.formats["WAV"]).decode(),
+        ):
             self.assertNotIn(private, contents)
         events = [json.loads(line) for line in contents.splitlines()]
         observed = []
@@ -492,8 +534,16 @@ class Integration(unittest.TestCase):
             self.assertIs(type(event["duration_ms"]), int)
             self.assertGreaterEqual(event["duration_ms"], 0)
             observed.append((event["status"], event["outcome"]))
-        self.assertEqual(observed, [(200, "success"), (400, "bad_request"), (413, "limit_exceeded"),
-                                   (502, "upstream_error"), (504, "timeout")])
+        self.assertEqual(
+            observed,
+            [
+                (200, "success"),
+                (400, "bad_request"),
+                (413, "limit_exceeded"),
+                (502, "upstream_error"),
+                (504, "timeout"),
+            ],
+        )
 
 
 if __name__ == "__main__":
