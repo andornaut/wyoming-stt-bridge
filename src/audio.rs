@@ -27,8 +27,53 @@ pub(crate) async fn normalize(
     deadline: Duration,
     audio: &[u8],
 ) -> Result<Vec<u8>> {
+    convert(Output::Wav, max_pcm_bytes, deadline, audio).await
+}
+
+pub(crate) async fn encode_mp3(
+    max_output_bytes: usize,
+    deadline: Duration,
+    wav: &[u8],
+) -> Result<Vec<u8>> {
+    convert(Output::Mp3, max_output_bytes, deadline, wav).await
+}
+
+#[derive(Clone, Copy)]
+enum Output {
+    Wav,
+    Mp3,
+}
+
+impl Output {
+    const fn invalid_audio(self) -> Error {
+        match self {
+            Self::Wav => Error::invalid_audio(),
+            Self::Mp3 => Error::new(StatusCode::BAD_GATEWAY, "Cannot encode speech audio"),
+        }
+    }
+
+    const fn limit_exceeded(self) -> Error {
+        match self {
+            Self::Wav => Error::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Audio duration limit exceeded",
+            ),
+            Self::Mp3 => Error::new(
+                StatusCode::BAD_GATEWAY,
+                "Speech audio exceeds the output limit",
+            ),
+        }
+    }
+}
+
+async fn convert(
+    output: Output,
+    max_output_bytes: usize,
+    deadline: Duration,
+    audio: &[u8],
+) -> Result<Vec<u8>> {
     if audio.is_empty() {
-        return Err(Error::invalid_audio());
+        return Err(output.invalid_audio());
     }
     let started = Instant::now();
     let input = sealed_input(audio)?;
@@ -36,39 +81,7 @@ pub(crate) async fn normalize(
         return Err(Error::timeout("Audio processing timed out"));
     }
 
-    let sample_rate = wav::SAMPLE_RATE.to_string();
-    let channels = wav::CHANNELS.to_string();
-    // Only the anonymous input descriptor and output pipe are available to FFmpeg.
-    let child = Command::new("ffmpeg")
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-xerror",
-            "-protocol_whitelist",
-            "fd,pipe",
-            "-format_whitelist",
-            "wav,ogg,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
-            "-threads",
-            "1",
-            "-i",
-            "fd:",
-            "-map",
-            "0:a:0",
-            "-vn",
-            "-sn",
-            "-dn",
-            "-ar",
-            &sample_rate,
-            "-ac",
-            &channels,
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ])
+    let child = ffmpeg(output)
         .stdin(Stdio::from(input))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -76,11 +89,11 @@ pub(crate) async fn normalize(
         .spawn()
         .map_err(|_| Error::internal())?;
 
-    let mut decoder = DecoderChild(Some(child));
-    let child = decoder.0.as_mut().ok_or_else(Error::internal)?;
+    let mut process = FfmpegChild(Some(child));
+    let child = process.0.as_mut().ok_or_else(Error::internal)?;
     let result = timeout(
         deadline.saturating_sub(started.elapsed()),
-        read_wav(child, max_pcm_bytes),
+        read_output(child, output, max_output_bytes),
     )
     .await
     .map_err(|_| Error::timeout("Audio processing timed out"))
@@ -91,8 +104,54 @@ pub(crate) async fn normalize(
     result
 }
 
+fn ffmpeg(output: Output) -> Command {
+    // Only the anonymous input descriptor and output pipe are available to FFmpeg.
+    let mut command = Command::new("ffmpeg");
+    command.args([
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-xerror",
+        "-protocol_whitelist",
+        "fd,pipe",
+    ]);
+    match output {
+        Output::Wav => command.args([
+            "-format_whitelist",
+            "wav,ogg,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
+        ]),
+        Output::Mp3 => command.args([
+            "-abort_on",
+            "empty_output",
+            "-format_whitelist",
+            "wav",
+            "-f",
+            "wav",
+        ]),
+    };
+    command.args([
+        "-threads", "1", "-i", "fd:", "-map", "0:a:0", "-vn", "-sn", "-dn",
+    ]);
+    match output {
+        Output::Wav => command.args([
+            "-ar",
+            &wav::SAMPLE_RATE.to_string(),
+            "-ac",
+            &wav::CHANNELS.to_string(),
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "s16le",
+        ]),
+        Output::Mp3 => command.args(["-map_metadata", "-1", "-c:a", "libmp3lame", "-f", "mp3"]),
+    };
+    command.arg("pipe:1");
+    command
+}
+
 fn sealed_input(audio: &[u8]) -> Result<File> {
-    // MP4 can require seeking. The request body limit bounds this anonymous memory-backed copy.
+    // MP4 can require seeking. Request and upstream response limits bound this memory-backed copy.
     let descriptor = memfd_create(
         "wyoming-stt-input",
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
@@ -109,34 +168,41 @@ fn sealed_input(audio: &[u8]) -> Result<File> {
     Ok(file)
 }
 
-async fn read_wav(child: &mut Child, max_pcm_bytes: usize) -> Result<Vec<u8>> {
+async fn read_output(
+    child: &mut Child,
+    output: Output,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>> {
     let stdout = child.stdout.take().ok_or_else(Error::internal)?;
-    let mut wav = wav::header();
-    let pcm_bytes = stdout
-        .take(max_pcm_bytes as u64 + 1)
-        .read_to_end(&mut wav)
+    let mut bytes = match output {
+        Output::Wav => wav::header(),
+        Output::Mp3 => Vec::new(),
+    };
+    let output_bytes = stdout
+        .take((max_output_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
         .await
         .map_err(|_| Error::internal())?;
-    if pcm_bytes > max_pcm_bytes {
-        return Err(Error::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Audio duration limit exceeded",
-        ));
+    if output_bytes > max_output_bytes {
+        return Err(output.limit_exceeded());
     }
     let status = child.wait().await.map_err(|_| Error::internal())?;
-    if !status.success() {
-        return Err(Error::invalid_audio());
+    if !status.success() || output_bytes == 0 {
+        return Err(output.invalid_audio());
     }
-    wav::finish(wav)
+    match output {
+        Output::Wav => wav::finish(bytes),
+        Output::Mp3 => Ok(bytes),
+    }
 }
 
 async fn kill_and_reap(child: &mut Child) {
     let _ = timeout(REAP_GRACE, child.kill()).await;
 }
 
-struct DecoderChild(Option<Child>);
+struct FfmpegChild(Option<Child>);
 
-impl Drop for DecoderChild {
+impl Drop for FfmpegChild {
     fn drop(&mut self) {
         let Some(mut child) = self.0.take() else {
             return;
