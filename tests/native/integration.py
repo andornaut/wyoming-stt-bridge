@@ -7,6 +7,7 @@ from email import policy
 from email.parser import BytesParser
 from http.client import HTTPConnection, HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import fcntl
 import io
 import json
 import os
@@ -237,6 +238,8 @@ def stall_first_decoder():
         marker = path / "pid"
         shim = path / "ffmpeg"
         shim.write_text(f"#!{sys.executable}\n" + textwrap.dedent("""\
+            import fcntl
+            import json
             import os
             from pathlib import Path
             import sys
@@ -247,7 +250,11 @@ def stall_first_decoder():
                 executable = os.environ["TEST_REAL_FFMPEG"]
                 os.execv(executable, [executable, *sys.argv[1:]])
             pending = marker.with_suffix(".tmp")
-            pending.write_text(str(os.getpid()))
+            pending.write_text(json.dumps({
+                "pid": os.getpid(),
+                "input_position": os.lseek(0, 0, os.SEEK_CUR),
+                "input_seals": fcntl.fcntl(0, fcntl.F_GET_SEALS),
+            }))
             pending.replace(marker)
             time.sleep(60)
             """))
@@ -260,8 +267,14 @@ def stall_first_decoder():
 
 
 def decoder_pid(marker):
-    return wait_until(lambda: int(marker.read_text()) if marker.exists() else None,
-                      "FFmpeg child to start")
+    decoder = wait_until(lambda: json.loads(marker.read_text()) if marker.exists() else None,
+                         "FFmpeg child with seekable, sealed input to start")
+    if decoder["input_position"] != 0:
+        raise AssertionError("Decoder input is not positioned at the start")
+    expected_seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+    if decoder["input_seals"] & expected_seals != expected_seals:
+        raise AssertionError("Decoder input is not fully sealed")
+    return decoder["pid"]
 
 
 def child_reaped(pid):
@@ -480,21 +493,27 @@ class Integration(unittest.TestCase):
                         self.assert_transcript(request(address, SILLY_TAVERN, payload))
                         self.assertEqual(len(self.upstream.calls), 1)
 
-    def test_disconnect_during_normalization_remains_bounded(self):
+    def test_cancelled_normalization_reaps_child_and_releases_permit(self):
         payload = json_audio(self.formats["WAV"])
         with stall_first_decoder() as (environment, marker):
-            # Once an upload is complete, HTTP/1 servers may wait for the handler
-            # before observing a disconnected peer. The decoder deadline must cap
-            # that work even when no cancellation notification arrives.
-            overrides = {**environment, "REQUEST_TIMEOUT_SECONDS": "20", "FFMPEG_TIMEOUT_SECONDS": "3"}
-            with bridge(BINARY, self.upstream, overrides=overrides) as address:
+            # Both deadlines exceed the wait for reaping, so the test can only
+            # pass through prompt cancellation and cleanup. No subsequent child
+            # is spawned until the cancelled process is known to be reaped.
+            overrides = {**environment, "REQUEST_TIMEOUT_SECONDS": "30", "FFMPEG_TIMEOUT_SECONDS": "30"}
+            diagnostics = marker.with_name("diagnostics.jsonl")
+            with bridge(BINARY, self.upstream, overrides=overrides, diagnostics=diagnostics) as address:
                 with raw_upload(address, SILLY_TAVERN, payload) as connection:
                     pid = decoder_pid(marker)
                     self.assertEqual(request(address, SILLY_TAVERN, payload)[0], 503)
                     abort_connection(connection)
-                wait_until(lambda: child_reaped(pid), "disconnected request FFmpeg child to be reaped")
+                wait_until(lambda: child_reaped(pid), "cancelled request FFmpeg child to be reaped")
                 self.assert_permit_recovers(address, payload)
                 self.assertEqual(len(self.upstream.calls), 1)
+            events = [json.loads(line) for line in diagnostics.read_text().splitlines()]
+            cancelled = [event for event in events if event["outcome"] == "cancelled"]
+            self.assertEqual(len(cancelled), 1)
+            self.assertEqual(cancelled[0]["route"], "sillytavern")
+            self.assertIsNone(cancelled[0]["status"])
 
     def test_structured_diagnostics_exclude_request_and_response_content(self):
         payload = json_audio(self.formats["WAV"], prompt="synthetic private prompt")
