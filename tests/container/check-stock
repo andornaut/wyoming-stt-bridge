@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+checkout=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/wyoming-stt-bridge-check.XXXXXXXX")
+cidfile=${scratch}/container.id
+
+# Invoked by the EXIT trap.
+# shellcheck disable=SC2329
+cleanup() {
+    if [[ -s ${cidfile} ]]; then
+        docker rm --force -- "$(cat "${cidfile}")" >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "${scratch}"
+}
+trap 'cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Only tracked or unignored project inputs, never agent files or local settings.
+source_paths() {
+    git --no-optional-locks ls-files --cached --others --exclude-standard -z | sort -zu | while IFS= read -r -d '' path; do
+        case "${path}" in
+            */AGENTS.md|*/CLAUDE.md|*/GEMINI.md) continue ;;
+            Cargo.toml|Cargo.lock|Dockerfile|Makefile|README.md|deny.toml|.dockerignore|.gitignore|.markdownlint-cli2.yaml|src/*.rs|tests/container/Dockerfile|tests/container/check-stock|tests/container/package.json|tests/container/package-lock.json|tests/native/check|tests/native/integration.py|docs/*.md) ;;
+            *) continue ;;
+        esac
+        [[ -f ${path} ]] || continue
+        if [[ -L ${path} || $(realpath -e -- "${path}") != "${checkout}/${path}" ]]; then
+            printf 'Source path uses a symlink: %s\n' "${path}" >&2
+            return 2
+        fi
+        printf '%s\0' "${path}"
+    done
+}
+fingerprint() (
+    cd -- "${checkout}"
+    {
+        git --no-optional-locks status --porcelain=v1 --untracked-files=all -z
+        source_paths | xargs -0 -r sha256sum --
+    } | sha256sum
+)
+before=$(fingerprint)
+
+# The snapshot is mounted read-only. Copy only the source files in the fingerprint.
+mkdir -- "${scratch}/source"
+(
+    cd -- "${checkout}"
+    source_paths | xargs -0 -r cp --parents -t "${scratch}/source" --
+)
+if [[ $(fingerprint) != "${before}" ]]; then
+    printf 'Checkout changed while copying sources; results discarded.\n' >&2
+    exit 1
+fi
+find "${scratch}/source" -type d -exec chmod a+rx {} +
+find "${scratch}/source" -type f -exec chmod a+r {} +
+
+image=$(docker build --quiet --build-arg "RUST_IMAGE=${RUST_IMAGE:-rust:1.100.1-trixie}" \
+    - < "${checkout}/tests/container/Dockerfile")
+status=0
+timeout --foreground "${CHECK_TIMEOUT_SECONDS:-900}" docker run --rm \
+    --cidfile "${cidfile}" --user 19001:19001 --cpus 4 --memory "${CHECK_MEMORY:-4g}" \
+    --ulimit nofile=256:256 --pids-limit 512 --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --network bridge \
+    --mount "type=bind,source=${scratch}/source,target=/source,readonly" \
+    --tmpfs "/scratch:rw,exec,nosuid,size=${CHECK_SCRATCH_SIZE:-4g},mode=1777" \
+    --tmpfs /tmp:rw,nosuid,size=128m,mode=1777 \
+    --env HOME=/tmp --env TMPDIR=/tmp --workdir /scratch --entrypoint /bin/sh \
+    "${image}" -ec 'cp -R /source/. /scratch; exec ./tests/native/check' || status=$?
+
+if [[ $(fingerprint) != "${before}" ]]; then
+    printf 'Checkout changed during checks; results discarded.\n' >&2
+    exit 1
+fi
+exit "${status}"

@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+export CARGO_HOME=/scratch/cargo CARGO_TARGET_DIR=/scratch/target
+
+cargo fetch --locked
+cargo fmt --check
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo deny --all-features check
+cargo test --locked --offline
+cargo build --locked --offline --release
+python3 tests/native/integration.py /scratch/target/release/wyoming-stt-bridge
+mkdir -p /scratch/markdown
+cp tests/container/package.json tests/container/package-lock.json /scratch/markdown/
+npm ci --prefix /scratch/markdown --ignore-scripts --maxsockets=1 --no-audit --no-fund
+/scratch/markdown/node_modules/.bin/markdownlint-cli2
+shellcheck tests/container/check-stock tests/native/check
