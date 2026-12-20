@@ -37,6 +37,10 @@ impl Error {
         Self::new(StatusCode::BAD_GATEWAY, "Transcription upstream failed")
     }
 
+    pub(crate) const fn speech_upstream() -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, "Speech upstream failed")
+    }
+
     pub(crate) const fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Audio processing failed")
     }

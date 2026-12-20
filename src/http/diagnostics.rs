@@ -9,9 +9,10 @@ use axum::{
 };
 use serde::Serialize;
 
-use super::{OPENAI_PATH, SILLYTAVERN_PATH};
+use super::{OPENAI_PATH, SILLYTAVERN_PATH, SPEECH_PATH};
 
 pub(super) struct Diagnostic {
+    event: &'static str,
     route: &'static str,
     started: Instant,
     status: Option<StatusCode>,
@@ -22,12 +23,14 @@ impl Diagnostic {
         if request.method() != Method::POST {
             return None;
         }
-        let route = match request.uri().path() {
-            SILLYTAVERN_PATH => "sillytavern",
-            OPENAI_PATH => "openai",
+        let (event, route) = match request.uri().path() {
+            SILLYTAVERN_PATH => ("transcription", "sillytavern"),
+            OPENAI_PATH => ("transcription", "openai"),
+            SPEECH_PATH => ("synthesis", "openai_speech"),
             _ => return None,
         };
         Some(Self {
+            event,
             route,
             started: Instant::now(),
             status: None,
@@ -40,7 +43,7 @@ impl Diagnostic {
 }
 
 #[derive(Serialize)]
-struct TranscriptionEvent {
+struct AudioEvent {
     event: &'static str,
     route: &'static str,
     status: Option<u16>,
@@ -63,8 +66,8 @@ impl Drop for Diagnostic {
             Some(_) => "http_error",
             None => "cancelled",
         };
-        let event = TranscriptionEvent {
-            event: "transcription",
+        let event = AudioEvent {
+            event: self.event,
             route: self.route,
             status: self.status.as_ref().map(StatusCode::as_u16),
             duration_ms: self.started.elapsed().as_millis(),

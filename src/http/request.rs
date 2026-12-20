@@ -110,6 +110,45 @@ pub(super) async fn parse_openai(
     })
 }
 
+#[derive(Deserialize)]
+pub(super) struct SpeechRequest {
+    pub(super) input: String,
+    pub(super) model: String,
+    pub(super) voice: String,
+    response_format: Option<String>,
+}
+
+pub(super) fn parse_speech(
+    max_input_bytes: usize,
+    body: std::result::Result<Bytes, BytesRejection>,
+) -> Result<SpeechRequest> {
+    let body = body.map_err(|error| body_error(error.status()))?;
+    let request: SpeechRequest =
+        serde_json::from_slice(&body).map_err(|_| Error::bad_request("Invalid speech JSON"))?;
+    if request.input.len() > max_input_bytes {
+        return Err(Error::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Speech input too large",
+        ));
+    }
+    if request.input.trim().is_empty()
+        || request.model.trim().is_empty()
+        || request.voice.trim().is_empty()
+    {
+        return Err(Error::bad_request(
+            "Input, model and voice must be nonempty",
+        ));
+    }
+    if request
+        .response_format
+        .as_deref()
+        .is_some_and(|format| format != "mp3")
+    {
+        return Err(Error::bad_request("Response format must be mp3"));
+    }
+    Ok(request)
+}
+
 fn body_error(status: StatusCode) -> Error {
     if status == StatusCode::PAYLOAD_TOO_LARGE {
         Error::body_too_large()

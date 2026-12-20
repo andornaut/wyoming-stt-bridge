@@ -10,7 +10,10 @@ use axum::{
         DefaultBodyLimit, Multipart, Request, State, multipart::MultipartRejection,
         rejection::BytesRejection,
     },
-    http::{StatusCode, header::CONTENT_LENGTH},
+    http::{
+        StatusCode,
+        header::{CONTENT_LENGTH, CONTENT_TYPE},
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -29,6 +32,7 @@ use self::{diagnostics::Diagnostic, request::TranscriptionRequest};
 
 const SILLYTAVERN_PATH: &str = "/api/extra/transcribe";
 const OPENAI_PATH: &str = "/v1/audio/transcriptions";
+const SPEECH_PATH: &str = "/v1/audio/speech";
 
 struct App {
     config: Config,
@@ -45,15 +49,16 @@ pub(crate) fn router(config: Config) -> anyhow::Result<Router> {
         upstream,
         permits,
     });
-    let transcription_routes = Router::new()
+    let audio_routes = Router::new()
         .route(SILLYTAVERN_PATH, post(sillytavern))
         .route(OPENAI_PATH, post(openai))
+        .route(SPEECH_PATH, post(speech))
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(middleware::from_fn_with_state(state.clone(), bound_request));
 
     Ok(Router::new()
         .route("/health", get(|| async { StatusCode::OK }))
-        .merge(transcription_routes)
+        .merge(audio_routes)
         .with_state(state))
 }
 
@@ -68,10 +73,15 @@ async fn bound_request(State(app): State<Arc<App>>, request: Request, next: Next
 
 async fn process_request(app: &App, request: Request, next: Next) -> Result<Response> {
     // Acquire before extracting the body to limit uploads, FFmpeg processes, and upstream calls together.
+    let is_speech = request.uri().path() == SPEECH_PATH;
     let _permit = app.permits.try_acquire().map_err(|_| {
         Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Transcription capacity reached",
+            if is_speech {
+                "Speech capacity reached"
+            } else {
+                "Transcription capacity reached"
+            },
         )
     })?;
     if request
@@ -131,4 +141,23 @@ async fn transcribe(app: &App, request: TranscriptionRequest) -> Result<Json<Tra
     drop(audio);
     let transcript = app.upstream.transcribe(language, prompt, wav).await?;
     Ok(Json(transcript))
+}
+
+async fn speech(
+    State(app): State<Arc<App>>,
+    body: std::result::Result<Bytes, BytesRejection>,
+) -> Result<Response> {
+    let speech = request::parse_speech(app.config.max_speech_input_bytes, body)?;
+    let wav = app
+        .upstream
+        .synthesize(&speech.model, &speech.voice, &speech.input)
+        .await?;
+    drop(speech);
+    let mp3 = audio::encode_mp3(
+        app.config.max_speech_audio_bytes,
+        app.config.ffmpeg_timeout,
+        &wav,
+    )
+    .await?;
+    Ok(([(CONTENT_TYPE, "audio/mpeg")], mp3).into_response())
 }
