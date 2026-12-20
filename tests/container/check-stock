@@ -22,7 +22,7 @@ source_paths() {
     git --no-optional-locks ls-files --cached --others --exclude-standard -z | sort -zu | while IFS= read -r -d '' path; do
         case "${path}" in
             */AGENTS.md|*/CLAUDE.md|*/GEMINI.md) continue ;;
-            Cargo.toml|Cargo.lock|Dockerfile|Makefile|README.md|deny.toml|.dockerignore|.gitignore|.markdownlint-cli2.yaml|src/*.rs|tests/container/Dockerfile|tests/container/check-stock|tests/container/package.json|tests/container/package-lock.json|tests/native/check|tests/native/integration.py|docs/*.md) ;;
+            Cargo.toml|Cargo.lock|Dockerfile|Makefile|README.md|deny.toml|.dockerignore|.gitignore|.markdownlint-cli2.yaml|src/*.rs|tests/container/Dockerfile|tests/container/check-stock|tests/container/package.json|tests/container/package-lock.json|tests/native/check|tests/native/integration.py|tests/native/support.py|docs/*.md) ;;
             *) continue ;;
         esac
         [[ -f ${path} ]] || continue
