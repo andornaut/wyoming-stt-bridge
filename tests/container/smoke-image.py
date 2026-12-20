@@ -6,7 +6,19 @@ import struct
 import threading
 import wave
 
-from support import OPENAI, TRANSCRIPT, MockUpstream, audio_fixtures, multipart_audio, request, wait_until
+from support import (
+    OPENAI,
+    SPEECH,
+    TRANSCRIPT,
+    MockUpstream,
+    audio_fixtures,
+    json_speech,
+    mp3_samples,
+    multipart_audio,
+    request,
+    request_with_content_type,
+    wait_until,
+)
 
 
 def healthy():
@@ -17,8 +29,8 @@ def healthy():
 
 
 def main():
-    _, _, tail_moov = audio_fixtures()
-    with MockUpstream(("0.0.0.0", 8765)) as upstream:
+    formats, _, tail_moov = audio_fixtures()
+    with MockUpstream(("0.0.0.0", 8765), speech_audio=formats["WAV"]) as upstream:
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
         thread.start()
         try:
@@ -39,10 +51,23 @@ def main():
             with wave.open(io.BytesIO(data)) as stream:
                 assert stream.getparams()[:3] == (1, 2, 16000)
                 assert 127500 < stream.getnframes() < 129000
+
+            text, model, voice = "Synthetic speech", "tts-1", "en_US-amy-medium"
+            payload = json_speech(text, model, voice, response_format="mp3")
+            status, content_type, response = request_with_content_type(("bridge", 8080), SPEECH, payload, "application/json")
+            assert status == 200 and content_type == "audio/mpeg" and response
+            samples = mp3_samples(response)
+            assert len(samples) % 2 == 0 and 1500 < len(samples) // 2 < 5000
+            assert samples != b"\0" * len(samples)
+            assert len(upstream.calls) == 2
+            assert upstream.calls[1] == (SPEECH, {
+                "input": text, "model": model, "voice": voice,
+                "response_format": "wav", "stream": False,
+            })
         finally:
             upstream.shutdown()
             thread.join()
-    print("Production image passed HTTP health and seekable MP4 transcription")
+    print("Production image passed HTTP health, seekable MP4 transcription and MP3 synthesis")
 
 
 if __name__ == "__main__":

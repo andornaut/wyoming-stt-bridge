@@ -24,6 +24,7 @@ import time
 TRANSCRIPT = "synthetic transcription"
 SILLY_TAVERN = "/api/extra/transcribe"
 OPENAI = "/v1/audio/transcriptions"
+SPEECH = "/v1/audio/speech"
 _BOUNDARY = "synthetic-audio-boundary"
 
 
@@ -56,12 +57,17 @@ def audio_fixtures():
 
 
 def request(address, path, body=None, content_type=None):
+    status, _, response_body = request_with_content_type(address, path, body, content_type)
+    return status, response_body
+
+
+def request_with_content_type(address, path, body=None, content_type=None):
     connection = HTTPConnection(*address, timeout=15)
     headers = {} if content_type is None else {"Content-Type": content_type}
     try:
         connection.request("GET" if body is None else "POST", path, body, headers)
         response = connection.getresponse()
-        return response.status, response.read()
+        return response.status, response.getheader("Content-Type"), response.read()
     finally:
         connection.close()
 
@@ -71,6 +77,25 @@ def json_audio(data, prompt="synthetic prompt"):
         "audio_data": base64.b64encode(data).decode("ascii"),
         "prompt": prompt,
     }).encode()
+
+
+def json_speech(text, model, voice, **options):
+    return json.dumps({"input": text, "model": model, "voice": voice, **options}).encode()
+
+
+def mp3_samples(data):
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", "pipe:0"],
+        input=data, capture_output=True, check=True, timeout=20,
+    )
+    if json.loads(probe.stdout)["streams"] != [{"codec_name": "mp3", "codec_type": "audio"}]:
+        raise AssertionError("Speech response is not MP3 audio")
+    decoded = subprocess.run(
+        ["ffmpeg", "-v", "error", "-xerror", "-f", "mp3", "-i", "pipe:0",
+         "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"],
+        input=data, capture_output=True, check=True, timeout=20,
+    )
+    return decoded.stdout
 
 
 def multipart_audio(data, **fields):
@@ -91,8 +116,9 @@ def multipart_audio(data, **fields):
 class MockUpstream(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address=("127.0.0.1", 0)):
+    def __init__(self, address=("127.0.0.1", 0), *, speech_audio=b""):
         super().__init__(address, _Handler)
+        self.speech_audio = speech_audio
         self.calls = []
         self.mode = "success"
         self.entered = threading.Event()
@@ -111,8 +137,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        mime_headers = f"Content-Type: {self.headers['Content-Type']}\r\nMIME-Version: 1.0\r\n\r\n"
-        message = BytesParser(policy=policy.default).parsebytes(mime_headers.encode() + body)
+        speech = self.headers.get_content_type() == "application/json"
+        if speech:
+            message = json.loads(body)
+        else:
+            mime_headers = f"Content-Type: {self.headers['Content-Type']}\r\nMIME-Version: 1.0\r\n\r\n"
+            message = BytesParser(policy=policy.default).parsebytes(mime_headers.encode() + body)
         self.server.calls.append((self.path, message))
         mode = self.server.mode
         self.server.entered.set()
@@ -121,19 +151,24 @@ class _Handler(BaseHTTPRequestHandler):
         if mode == "timeout":
             time.sleep(2)
 
-        status, content = 200, json.dumps({"text": TRANSCRIPT, "extra": True}).encode()
+        if speech:
+            status, content, content_type = 200, self.server.speech_audio, "audio/wav"
+        else:
+            status, content, content_type = 200, json.dumps({"text": TRANSCRIPT, "extra": True}).encode(), "application/json"
         if mode == "redirect":
             status, content = 307, b""
-        elif mode in ("oversized", "oversized_chunked", "oversized_close_delimited"):
+        elif mode in ("oversized", "oversized_chunked", "oversized_close_delimited") and not speech:
             # Valid JSON that would succeed if the response limit were absent.
             content = json.dumps({"text": TRANSCRIPT, "padding": "x" * 4096}).encode()
         elif mode == "invalid":
-            content = b"not json"
+            content = b"synthetic malformed speech WAV" if speech else b"not json"
+        elif mode == "empty":
+            content = b""
         elif mode == "failure":
             status, content = 500, b"synthetic private error"
         try:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             if mode == "oversized_chunked":
                 self.send_header("Transfer-Encoding", "chunked")
             elif mode == "oversized_close_delimited":

@@ -15,6 +15,7 @@ import wave
 from support import (
     OPENAI,
     SILLY_TAVERN,
+    SPEECH,
     TRANSCRIPT,
     MockUpstream,
     abort_connection,
@@ -23,10 +24,13 @@ from support import (
     child_reaped,
     decoder_pid,
     json_audio,
+    json_speech,
+    mp3_samples,
     multipart_audio,
     raw_upload,
     read_response,
     request,
+    request_with_content_type,
     stall_first_decoder,
     wait_until,
 )
@@ -36,7 +40,7 @@ class Integration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.formats, cls.long_audio, cls.tail_moov_audio = audio_fixtures()
-        cls.upstream = MockUpstream()
+        cls.upstream = MockUpstream(speech_audio=cls.formats["WAV"])
         cls.addClassCleanup(cls.upstream.server_close)
         thread = threading.Thread(target=cls.upstream.serve_forever, daemon=True)
         thread.start()
@@ -299,6 +303,197 @@ class Integration(unittest.TestCase):
         self.assertEqual(sum(event in cancelled for event in observed), 1)
         self.assertTrue(all(event in cancelled or event == ("sillytavern", 503, "overload")
                             for event in observed), observed)
+
+
+    def assert_mp3(self, response):
+        status, content_type, data = response
+        self.assertEqual(status, 200, data)
+        self.assertEqual(content_type, "audio/mpeg")
+        self.assertTrue(data)
+        samples = mp3_samples(data)
+        self.assertEqual(len(samples) % 2, 0)
+        self.assertGreater(len(samples) // 2, 1500)
+        self.assertLess(len(samples) // 2, 5000)
+        self.assertNotEqual(samples, b"\0" * len(samples))
+        return data
+
+    def assert_speech_forwarded(self, text, model, voice, *, path=SPEECH):
+        self.assertEqual(self.upstream.calls, [(path, {
+            "input": text, "model": model, "voice": voice,
+            "response_format": "wav", "stream": False,
+        })])
+        self.upstream.calls.clear()
+
+    def test_speech_preserves_voice_model_and_text_and_returns_mp3(self):
+        text = "  Synthetic speech café.  "
+        for voice, options in (
+            ("en_US-amy-medium", {"response_format": "mp3"}),
+            ("en_GB-cori-high", {}),
+            ("en_US-ryan-medium", {"response_format": "mp3", "stream": True}),
+        ):
+            with self.subTest(voice=voice):
+                payload = json_speech(text, "tts-1", voice, **options)
+                self.assert_mp3(request_with_content_type(self.address, SPEECH, payload, "application/json"))
+                self.assert_speech_forwarded(text, "tts-1", voice)
+
+    def test_speech_url_derived_from_transcription_or_explicit_override(self):
+        upstream = f"http://127.0.0.1:{self.upstream.server_port}"
+        text, model, voice = "Synthetic speech", "local-piper", "en_US-amy-medium"
+        payload = json_speech(text, model, voice)
+        for overrides, expected_path in (
+            ({"UPSTREAM_URL": f"{upstream}/prefix/v1/audio/transcriptions?stt=1"}, "/prefix/v1/audio/speech"),
+            ({"UPSTREAM_SPEECH_URL": f"{upstream}/alternate/speech?route=fixture"}, "/alternate/speech?route=fixture"),
+        ):
+            with self.subTest(overrides=overrides), bridge(BINARY, self.upstream, overrides=overrides) as address:
+                self.assert_mp3(request_with_content_type(address, SPEECH, payload, "application/json"))
+                self.assert_speech_forwarded(text, model, voice, path=expected_path)
+
+    def test_speech_rejects_malformed_and_unsupported_requests_before_gateway(self):
+        valid = {"input": "Synthetic speech", "model": "tts-1", "voice": "en_US-amy-medium"}
+        cases = [b"not json", b"{}", json.dumps([]).encode()]
+        for field in valid:
+            cases.append(json.dumps({key: value for key, value in valid.items() if key != field}).encode())
+            for invalid in ("", " \t", None, 123):
+                cases.append(json.dumps({**valid, field: invalid}).encode())
+        for fmt in ("wav", "opus", "MP3", "", 123):
+            cases.append(json.dumps({**valid, "response_format": fmt}).encode())
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.assertEqual(request(self.address, SPEECH, payload, "application/json")[0], 400)
+                self.assertEqual(self.upstream.calls, [])
+        padding = b"x" * 262145
+        for payload in (padding, iter((b"{", padding))):
+            self.assertEqual(request(self.address, SPEECH, payload, "application/json")[0], 413)
+            self.assertEqual(self.upstream.calls, [])
+
+    def test_speech_default_input_byte_limit(self):
+        # The limit measures the decoded UTF-8 text, not JSON escaping or characters.
+        text = "é" * (81920 // 2)
+        model, voice = "tts-1", "en_US-amy-medium"
+        self.assert_mp3(request_with_content_type(self.address, SPEECH, json_speech(text, model, voice), "application/json"))
+        self.assert_speech_forwarded(text, model, voice)
+        oversized = json_speech(text + "é", model, voice)
+        self.assertEqual(request(self.address, SPEECH, oversized, "application/json")[0], 413)
+        self.assertEqual(self.upstream.calls, [])
+
+    def test_speech_upstream_failures_and_audio_limits_release_shared_permit(self):
+        payload = json_speech("Synthetic speech", "tts-1", "en_US-amy-medium")
+        transcription = json_audio(self.formats["WAV"])
+        for mode in ("failure", "redirect", "invalid", "empty", "timeout"):
+            with self.subTest(mode=mode):
+                self.upstream.mode = mode
+                status, body = request(self.address, SPEECH, payload, "application/json")
+                self.assertEqual(status, 504 if mode == "timeout" else 502)
+                self.assertNotIn(b"synthetic private error", body)
+                self.assertNotIn(b"synthetic malformed speech WAV", body)
+                self.assertEqual([path for path, _ in self.upstream.calls], [SPEECH])
+                self.upstream.mode = "success"
+                self.upstream.calls.clear()
+                self.assert_transcript(request(self.address, SILLY_TAVERN, transcription))
+                self.assertEqual([path for path, _ in self.upstream.calls], [OPENAI])
+                self.upstream.calls.clear()
+        # A valid WAV exceeds this cap, but its encoded MP3 fits. The response
+        # must be bounded on both advertised length and bytes actually received.
+        with bridge(BINARY, self.upstream, overrides={"MAX_SPEECH_AUDIO_BYTES": "10240"}) as address:
+            for mode in ("oversized", "oversized_chunked", "oversized_close_delimited"):
+                with self.subTest(mode=mode):
+                    self.upstream.mode = mode
+                    self.assertEqual(request(address, SPEECH, payload, "application/json")[0], 502)
+                    self.assertEqual([path for path, _ in self.upstream.calls], [SPEECH])
+                    self.upstream.mode = "success"
+                    self.upstream.calls.clear()
+                    self.assert_transcript(request(address, SILLY_TAVERN, transcription))
+                    self.assertEqual([path for path, _ in self.upstream.calls], [OPENAI])
+                    self.upstream.calls.clear()
+
+    def test_speech_and_transcription_share_concurrency_limit(self):
+        speech = json_speech("Synthetic speech", "tts-1", "en_US-amy-medium")
+        transcription = json_audio(self.formats["WAV"])
+        routes = [(SPEECH, speech, "application/json", self.assert_mp3),
+                  (SILLY_TAVERN, transcription, None, lambda response: self.assert_transcript((response[0], response[2])))]
+        for first, second in (routes, routes[::-1]):
+            first_route, first_body, first_type, assert_first = first
+            second_route, second_body, second_type, assert_second = second
+            with self.subTest(first=first_route):
+                self.upstream.mode = "block"
+                self.upstream.entered.clear()
+                self.upstream.release.clear()
+                self.upstream.calls.clear()
+                with ThreadPoolExecutor() as executor:
+                    pending = executor.submit(request_with_content_type, self.address, first_route, first_body, first_type)
+                    try:
+                        self.assertTrue(self.upstream.entered.wait(timeout=5))
+                        self.assertEqual(request(self.address, "/health")[0], 200)
+                        self.assertEqual(request(self.address, second_route, second_body, second_type)[0], 503)
+                    finally:
+                        self.upstream.release.set()
+                    assert_first(pending.result())
+                self.assertEqual(len(self.upstream.calls), 1)
+                self.upstream.mode = "success"
+                assert_second(request_with_content_type(self.address, second_route, second_body, second_type))
+                self.assertEqual(len(self.upstream.calls), 2)
+
+    def test_speech_encoder_timeout_and_cancellation_reap_child_and_recover(self):
+        speech = json_speech("Synthetic speech", "tts-1", "en_US-amy-medium")
+        transcription = json_audio(self.formats["WAV"])
+        with stall_first_decoder() as (environment, marker):
+            overrides = {**environment, "FFMPEG_TIMEOUT_SECONDS": "3", "REQUEST_TIMEOUT_SECONDS": "20"}
+            with bridge(BINARY, self.upstream, overrides=overrides) as address:
+                with ThreadPoolExecutor() as executor:
+                    pending = executor.submit(request, address, SPEECH, speech, "application/json")
+                    pid = decoder_pid(marker)
+                    self.assertEqual(pending.result()[0], 504)
+                wait_until(lambda: child_reaped(pid), "timed-out speech encoder to be reaped")
+                self.assertEqual([path for path, _ in self.upstream.calls], [SPEECH])
+                self.assert_transcript(request(address, SILLY_TAVERN, transcription))
+        self.upstream.calls.clear()
+        with stall_first_decoder() as (environment, marker):
+            overrides = {**environment, "FFMPEG_TIMEOUT_SECONDS": "30", "REQUEST_TIMEOUT_SECONDS": "30"}
+            diagnostics = marker.with_name("diagnostics.jsonl")
+            with bridge(BINARY, self.upstream, overrides=overrides, diagnostics=diagnostics) as address:
+                with raw_upload(address, SPEECH, speech, "application/json") as connection:
+                    pid = decoder_pid(marker)
+                    self.assertEqual(request(address, SILLY_TAVERN, transcription)[0], 503)
+                    abort_connection(connection)
+                wait_until(lambda: child_reaped(pid), "cancelled speech encoder to be reaped")
+                self.assert_permit_recovers(address, transcription)
+                self.assertEqual([path for path, _ in self.upstream.calls], [SPEECH, OPENAI])
+            events = [json.loads(line) for line in diagnostics.read_text().splitlines()]
+            cancelled = [event for event in events if event["outcome"] == "cancelled"]
+            self.assertEqual(len(cancelled), 1)
+            self.assertEqual(cancelled[0]["event"], "synthesis")
+            self.assertEqual(cancelled[0]["route"], "openai_speech")
+            self.assertIsNone(cancelled[0]["status"])
+
+    def test_speech_diagnostics_exclude_input_voice_and_audio(self):
+        text, model, voice = "synthetic private speech input", "tts-1", "en_US-amy-medium"
+        payload = json_speech(text, model, voice)
+        with tempfile.TemporaryDirectory() as directory:
+            diagnostics = Path(directory) / "speech.jsonl"
+            with bridge(BINARY, self.upstream, overrides={"MAX_SPEECH_INPUT_BYTES": "64"}, diagnostics=diagnostics) as address:
+                audio = self.assert_mp3(request_with_content_type(address, SPEECH, payload, "application/json"))
+                self.assertEqual(request(address, SPEECH, b"{", "application/json")[0], 400)
+                oversized = json_speech(text * 3, model, voice)
+                self.assertEqual(request(address, SPEECH, oversized, "application/json")[0], 413)
+                self.upstream.mode = "failure"
+                self.assertEqual(request(address, SPEECH, payload, "application/json")[0], 502)
+                self.upstream.mode = "timeout"
+                self.assertEqual(request(address, SPEECH, payload, "application/json")[0], 504)
+            contents = diagnostics.read_text()
+        for private in (text, voice, model, "synthetic private error", base64.b64encode(audio).decode(),
+                        base64.b64encode(self.formats["WAV"]).decode()):
+            self.assertNotIn(private, contents)
+        events = [json.loads(line) for line in contents.splitlines()]
+        observed = []
+        for event in events:
+            self.assertEqual(set(event), {"event", "route", "status", "duration_ms", "outcome"})
+            self.assertEqual(event["event"], "synthesis")
+            self.assertEqual(event["route"], "openai_speech")
+            self.assertIs(type(event["duration_ms"]), int)
+            self.assertGreaterEqual(event["duration_ms"], 0)
+            observed.append((event["status"], event["outcome"]))
+        self.assertEqual(observed, [(200, "success"), (400, "bad_request"), (413, "limit_exceeded"),
+                                   (502, "upstream_error"), (504, "timeout")])
 
 
 if __name__ == "__main__":
