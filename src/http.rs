@@ -127,8 +127,8 @@ async fn transcribe(app: &App, request: TranscriptionRequest) -> Result<Json<Tra
         language,
         prompt,
     } = request;
-    let wav = audio::normalize(&audio, app.config.max_pcm_bytes, app.config.ffmpeg_timeout).await?;
+    let wav = audio::normalize(app.config.max_pcm_bytes, app.config.ffmpeg_timeout, &audio).await?;
     drop(audio);
-    let transcript = app.upstream.transcribe(wav, language, prompt).await?;
+    let transcript = app.upstream.transcribe(language, prompt, wav).await?;
     Ok(Json(transcript))
 }

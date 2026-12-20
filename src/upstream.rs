@@ -37,9 +37,9 @@ impl Upstream {
 
     pub(crate) async fn transcribe(
         &self,
-        wav: Vec<u8>,
         language: Option<String>,
         prompt: Option<String>,
+        wav: Vec<u8>,
     ) -> Result<Transcript> {
         let file = Part::bytes(wav)
             .file_name("audio.wav")

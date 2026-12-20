@@ -29,9 +29,9 @@ pub(crate) const MAX_PCM_BYTES: usize = u32::MAX as usize - (WAV_HEADER_BYTES - 
 const REAP_GRACE: Duration = Duration::from_secs(1);
 
 pub(crate) async fn normalize(
-    audio: &[u8],
     max_pcm_bytes: usize,
     deadline: Duration,
+    audio: &[u8],
 ) -> Result<Vec<u8>> {
     if audio.is_empty() {
         return Err(Error::invalid_audio());
