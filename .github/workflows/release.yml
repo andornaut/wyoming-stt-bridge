@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+# Version tags and the moving latest tag share one publisher.
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  publish-image:
+    name: Publish image
+    if: github.repository == 'andornaut/wyoming-stt-bridge'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/andornaut/wyoming-stt-bridge
+      TAG: ${{ github.ref_name }}
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate release tag
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TAG" == "v$version" ]] || {
+            echo "Tag does not match Cargo.toml version"
+            exit 1
+          }
+          git merge-base --is-ancestor HEAD origin/main
+
+      - name: Set up Docker
+        uses: docker/setup-docker-action@v5.7.0
+        with:
+          version: v29.10.2
+
+      - name: Build locked production image
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.version=${TAG#v}" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --tag "$IMAGE:$TAG" .
+
+      - name: Exercise production image
+        run: ./tests/container/check-image "$IMAGE:$TAG"
+
+      - name: Publish immutable version and latest
+        id: publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if lookup=$(docker manifest inspect "$IMAGE:$TAG" 2>&1); then
+            echo "Version tag already exists; resolve any partial release using its published digest"
+            exit 1
+          fi
+          case "${lookup,,}" in
+            *"manifest unknown"*|*"name unknown"*|*"no such manifest:"*) ;;
+            *denied*|*unauthorized*)
+              # CLEANUP (added 2026-12-20): remove bootstrap exception after GHCR package is public.
+              # The owner confirmed the package was absent before the initial release tag.
+              [[ "$TAG" == v0.1.0 && "$GITHUB_RUN_ATTEMPT" == 1 ]] || {
+                echo "Registry could not confirm that the version tag is absent"
+                exit 1
+              }
+              ;;
+            *)
+              echo "Registry could not confirm that the version tag is absent"
+              exit 1
+              ;;
+          esac
+          docker push "$IMAGE:$TAG" | tee "$RUNNER_TEMP/version-push.log"
+          digest=$(awk '/digest: sha256:/ {print $3}' "$RUNNER_TEMP/version-push.log")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest" | tee "$RUNNER_TEMP/latest-push.log"
+          latest_digest=$(awk '/digest: sha256:/ {print $3}' "$RUNNER_TEMP/latest-push.log")
+          [[ "$digest" == "$latest_digest" ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Publish release
+    needs: publish-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+      DIGEST: ${{ needs.publish-image.outputs.digest }}
+      IMAGE: ghcr.io/andornaut/wyoming-stt-bridge
+
+    steps:
+      - name: Record image digest
+        run: |
+          notes=$(printf 'Linux amd64 container: %s:%s\n\nImmutable digest: %s@%s\n' "$IMAGE" "$TAG" "$IMAGE" "$DIGEST")
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$TAG" --notes "$notes"

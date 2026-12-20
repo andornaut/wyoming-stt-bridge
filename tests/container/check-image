@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+checkout=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+if [[ $# != 1 ]]; then
+    echo 'Usage: check-image IMAGE' >&2
+    exit 2
+fi
+image=$(docker image inspect --format '{{.Id}}' "$1")
+[[ $(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' "${image}") == 'linux/amd64 19001:19001' ]]
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/wyoming-stt-bridge-image.XXXXXXXX")
+network=''
+
+# Invoked by the EXIT trap.
+# shellcheck disable=SC2329
+cleanup() {
+    for cidfile in "${scratch}/driver.id" "${scratch}/bridge.id"; do
+        if [[ -s ${cidfile} ]]; then
+            docker rm --force -- "$(cat "${cidfile}")" >/dev/null 2>&1 || true
+        fi
+    done
+    if [[ -n ${network} ]]; then
+        docker network rm "${network}" >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "${scratch}"
+}
+trap 'cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+fingerprint() (
+    cd -- "${checkout}"
+    {
+        git --no-optional-locks status --porcelain=v1 --untracked-files=all -z
+        git --no-optional-locks ls-files --cached --others --exclude-standard -z -- \
+            Cargo.toml Cargo.lock Dockerfile .dockerignore LICENSE src \
+            tests/container/check-image tests/container/smoke-image.py \
+            tests/container/Dockerfile tests/native/support.py | sort -zu | xargs -0 -r sha256sum --
+    } | sha256sum
+)
+before=$(fingerprint)
+mkdir "${scratch}/source"
+cp -- "${checkout}/tests/container/smoke-image.py" "${checkout}/tests/native/support.py" "${scratch}/source/"
+chmod a+rx "${scratch}/source"
+chmod a+r "${scratch}/source/"*.py
+[[ $(fingerprint) == "${before}" ]] || { echo 'Checkout changed while copying smoke sources' >&2; exit 1; }
+
+driver=$(docker build --quiet - < "${checkout}/tests/container/Dockerfile")
+network=$(docker network create --internal "wyoming-stt-smoke-${scratch##*.}")
+docker run --detach --cidfile "${scratch}/bridge.id" --network "${network}" --network-alias bridge \
+    --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 512m \
+    --env UPSTREAM_URL=http://mock:8765/v1/audio/transcriptions "${image}" >/dev/null
+bridge=$(cat "${scratch}/bridge.id")
+docker exec "${bridge}" test -r /usr/share/licenses/wyoming-stt-bridge/LICENSE
+status=0
+timeout --foreground 60 docker run --rm --cidfile "${scratch}/driver.id" \
+    --network "${network}" --network-alias mock --user 19001:19001 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 512m \
+    --tmpfs /tmp:rw,nosuid,size=32m,mode=1777 \
+    --mount "type=bind,source=${scratch}/source,target=/source,readonly" \
+    --env HOME=/tmp --env TMPDIR=/tmp --env PYTHONDONTWRITEBYTECODE=1 \
+    --entrypoint python3 "${driver}" /source/smoke-image.py || status=$?
+
+if [[ ${status} == 0 ]]; then
+    status=1
+    for _ in {1..40}; do
+        case $(docker inspect --format '{{.State.Health.Status}}' "${bridge}") in
+            healthy) status=0; break ;;
+            unhealthy) break ;;
+        esac
+        sleep 1
+    done
+    if [[ ${status} != 0 ]]; then
+        echo 'Production image health check did not pass' >&2
+    fi
+fi
+if [[ $(fingerprint) != "${before}" ]]; then
+    echo 'Checkout changed during smoke checks; results discarded' >&2
+    exit 1
+fi
+exit "${status}"

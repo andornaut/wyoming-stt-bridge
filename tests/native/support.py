@@ -91,8 +91,8 @@ def multipart_audio(data, **fields):
 class MockUpstream(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), _Handler)
+    def __init__(self, address=("127.0.0.1", 0)):
+        super().__init__(address, _Handler)
         self.calls = []
         self.mode = "success"
         self.entered = threading.Event()

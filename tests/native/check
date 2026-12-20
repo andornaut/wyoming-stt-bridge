@@ -13,4 +13,4 @@ mkdir -p /scratch/markdown
 cp tests/container/package.json tests/container/package-lock.json /scratch/markdown/
 npm ci --prefix /scratch/markdown --ignore-scripts --maxsockets=1 --no-audit --no-fund
 /scratch/markdown/node_modules/.bin/markdownlint-cli2
-shellcheck tests/container/check-stock tests/native/check
+shellcheck tests/container/check-stock tests/container/check-image tests/native/check

@@ -6,10 +6,14 @@ COPY src ./src
 RUN cargo build --locked --release
 
 FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+LABEL org.opencontainers.image.source="https://github.com/andornaut/wyoming-stt-bridge" \
+    org.opencontainers.image.licenses="MIT"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0755 /usr/share/licenses/wyoming-stt-bridge
 COPY --from=builder /build/target/release/wyoming-stt-bridge /usr/local/bin/wyoming-stt-bridge
+COPY --chmod=644 LICENSE /usr/share/licenses/wyoming-stt-bridge/LICENSE
 USER 19001:19001
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
