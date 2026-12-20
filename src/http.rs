@@ -1,9 +1,7 @@
-use std::{
-    error::Error as _,
-    io::{self, Write},
-    sync::Arc,
-    time::Instant,
-};
+mod diagnostics;
+mod request;
+
+use std::{error::Error as _, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -12,14 +10,12 @@ use axum::{
         DefaultBodyLimit, Multipart, Request, State, multipart::MultipartRejection,
         rejection::BytesRejection,
     },
-    http::{Method, StatusCode, header::CONTENT_LENGTH},
+    http::{StatusCode, header::CONTENT_LENGTH},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http_body_util::LengthLimitError;
-use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, time::timeout};
 
 use crate::{
@@ -28,6 +24,8 @@ use crate::{
     error::{Error, Result},
     upstream::{Transcript, Upstream},
 };
+
+use self::{diagnostics::Diagnostic, request::TranscriptionRequest};
 
 const SILLYTAVERN_PATH: &str = "/api/extra/transcribe";
 const OPENAI_PATH: &str = "/v1/audio/transcriptions";
@@ -60,10 +58,10 @@ pub(crate) fn router(config: Config) -> anyhow::Result<Router> {
 }
 
 async fn bound_request(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    let mut diagnostic = Diagnostic::for_request(&request);
+    let diagnostic = Diagnostic::for_request(&request);
     let response = process_request(&app, request, next).await.into_response();
-    if let Some(diagnostic) = &mut diagnostic {
-        diagnostic.status = Some(response.status());
+    if let Some(diagnostic) = diagnostic {
+        diagnostic.complete(response.status());
     }
     response
 }
@@ -107,172 +105,30 @@ async fn process_request(app: &App, request: Request, next: Next) -> Result<Resp
     .map_err(|_| Error::timeout("Request timed out"))?
 }
 
-struct Diagnostic {
-    route: &'static str,
-    started: Instant,
-    status: Option<StatusCode>,
-}
-
-impl Diagnostic {
-    fn for_request(request: &Request) -> Option<Self> {
-        if request.method() != Method::POST {
-            return None;
-        }
-        let route = match request.uri().path() {
-            SILLYTAVERN_PATH => "sillytavern",
-            OPENAI_PATH => "openai",
-            _ => return None,
-        };
-        Some(Self {
-            route,
-            started: Instant::now(),
-            status: None,
-        })
-    }
-}
-
-#[derive(Serialize)]
-struct TranscriptionEvent {
-    event: &'static str,
-    route: &'static str,
-    status: Option<u16>,
-    duration_ms: u128,
-    outcome: &'static str,
-}
-
-impl Drop for Diagnostic {
-    fn drop(&mut self) {
-        // A dropped request future has no response status. Log it as cancelled.
-        let outcome = match self.status {
-            Some(status) if status.is_success() => "success",
-            Some(StatusCode::BAD_REQUEST) => "bad_request",
-            Some(StatusCode::PAYLOAD_TOO_LARGE) => "limit_exceeded",
-            Some(StatusCode::UNPROCESSABLE_ENTITY) => "invalid_audio",
-            Some(StatusCode::SERVICE_UNAVAILABLE) => "overload",
-            Some(StatusCode::GATEWAY_TIMEOUT) => "timeout",
-            Some(StatusCode::BAD_GATEWAY) => "upstream_error",
-            Some(StatusCode::INTERNAL_SERVER_ERROR) => "internal_error",
-            Some(_) => "http_error",
-            None => "cancelled",
-        };
-        let event = TranscriptionEvent {
-            event: "transcription",
-            route: self.route,
-            status: self.status.as_ref().map(StatusCode::as_u16),
-            duration_ms: self.started.elapsed().as_millis(),
-            outcome,
-        };
-        let mut stderr = io::stderr().lock();
-        if serde_json::to_writer(&mut stderr, &event).is_ok() {
-            let _ = stderr.write_all(b"\n");
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct SillyTavernRequest {
-    audio_data: String,
-    prompt: Option<String>,
-}
-
 async fn sillytavern(
     State(app): State<Arc<App>>,
     body: std::result::Result<Bytes, BytesRejection>,
 ) -> Result<Json<Transcript>> {
-    // This client can send a JSON document without application/json.
-    let body = body.map_err(|error| body_error(error.status()))?;
-    let request: SillyTavernRequest = serde_json::from_slice(&body)
-        .map_err(|_| Error::bad_request("Invalid transcription JSON"))?;
-    let audio = STANDARD
-        .decode(request.audio_data)
-        .map_err(|_| Error::bad_request("Invalid base64 audio data"))?;
-    transcribe(&app, &audio, None, request.prompt).await
-}
-
-#[derive(Default)]
-struct OpenAiRequest {
-    audio: Option<Bytes>,
-    language: Option<String>,
-    model: Option<String>,
-    response_format: Option<String>,
-    prompt: Option<String>,
+    let request = request::parse_sillytavern(body)?;
+    transcribe(&app, request).await
 }
 
 async fn openai(
     State(app): State<Arc<App>>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
 ) -> Result<Json<Transcript>> {
-    let mut multipart = multipart.map_err(|error| body_error(error.status()))?;
-    let mut request = OpenAiRequest::default();
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|error| body_error(error.status()))?
-    {
-        let target = match field.name() {
-            Some("file") => {
-                if request.audio.is_some() {
-                    return Err(Error::bad_request("Duplicate transcription field"));
-                }
-                request.audio = Some(
-                    field
-                        .bytes()
-                        .await
-                        .map_err(|error| body_error(error.status()))?,
-                );
-                continue;
-            }
-            Some("model") => &mut request.model,
-            Some("language") => &mut request.language,
-            Some("response_format") => &mut request.response_format,
-            Some("prompt") => &mut request.prompt,
-            _ => continue,
-        };
-        if target.is_some() {
-            return Err(Error::bad_request("Duplicate transcription field"));
-        }
-        *target = Some(
-            field
-                .text()
-                .await
-                .map_err(|error| body_error(error.status()))?,
-        );
-    }
-    if request
-        .model
-        .as_deref()
-        .is_some_and(|model| model != "auto")
-    {
-        return Err(Error::bad_request("Model must be auto"));
-    }
-    if request
-        .response_format
-        .as_deref()
-        .is_some_and(|format| format != "json")
-    {
-        return Err(Error::bad_request("Response format must be json"));
-    }
-    let audio = request
-        .audio
-        .ok_or_else(|| Error::bad_request("Missing audio file"))?;
-    transcribe(&app, &audio, request.language, request.prompt).await
+    let request = request::parse_openai(multipart).await?;
+    transcribe(&app, request).await
 }
 
-fn body_error(status: StatusCode) -> Error {
-    if status == StatusCode::PAYLOAD_TOO_LARGE {
-        Error::body_too_large()
-    } else {
-        Error::bad_request("Invalid request body")
-    }
-}
-
-async fn transcribe(
-    app: &App,
-    audio: &[u8],
-    language: Option<String>,
-    prompt: Option<String>,
-) -> Result<Json<Transcript>> {
-    let wav = audio::normalize(audio, app.config.max_pcm_bytes, app.config.ffmpeg_timeout).await?;
+async fn transcribe(app: &App, request: TranscriptionRequest) -> Result<Json<Transcript>> {
+    let TranscriptionRequest {
+        audio,
+        language,
+        prompt,
+    } = request;
+    let wav = audio::normalize(&audio, app.config.max_pcm_bytes, app.config.ffmpeg_timeout).await?;
+    drop(audio);
     let transcript = app.upstream.transcribe(wav, language, prompt).await?;
     Ok(Json(transcript))
 }
