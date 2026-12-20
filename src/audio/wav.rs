@@ -1,7 +1,7 @@
 use crate::error::{Error, Result};
 
-const SAMPLE_RATE: u32 = 16_000;
-const CHANNELS: u16 = 1;
+pub(super) const SAMPLE_RATE: u32 = 16_000;
+pub(super) const CHANNELS: u16 = 1;
 const BITS_PER_SAMPLE: u16 = 16;
 const BLOCK_ALIGN: u16 = CHANNELS * BITS_PER_SAMPLE / 8;
 pub(crate) const PCM_BYTES_PER_SECOND: usize = SAMPLE_RATE as usize * BLOCK_ALIGN as usize;

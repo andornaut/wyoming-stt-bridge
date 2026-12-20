@@ -1,3 +1,5 @@
+mod wav;
+
 use std::{
     fs::File,
     io::{Seek, Write},
@@ -15,8 +17,6 @@ use tokio::{
 };
 
 use crate::error::{Error, Result};
-
-mod wav;
 
 pub(crate) use wav::{MAX_PCM_BYTES, PCM_BYTES_PER_SECOND};
 
@@ -36,6 +36,8 @@ pub(crate) async fn normalize(
         return Err(Error::timeout("Audio processing timed out"));
     }
 
+    let sample_rate = wav::SAMPLE_RATE.to_string();
+    let channels = wav::CHANNELS.to_string();
     // Only the anonymous input descriptor and output pipe are available to FFmpeg.
     let child = Command::new("ffmpeg")
         .args([
@@ -58,9 +60,9 @@ pub(crate) async fn normalize(
             "-sn",
             "-dn",
             "-ar",
-            "16000",
+            &sample_rate,
             "-ac",
-            "1",
+            &channels,
             "-c:a",
             "pcm_s16le",
             "-f",
