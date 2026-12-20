@@ -21,6 +21,11 @@ const CHANNELS: u16 = 1;
 const BITS_PER_SAMPLE: u16 = 16;
 const BLOCK_ALIGN: u16 = CHANNELS * BITS_PER_SAMPLE / 8;
 pub(crate) const PCM_BYTES_PER_SECOND: usize = SAMPLE_RATE as usize * BLOCK_ALIGN as usize;
+const FOURCC_BYTES: usize = 4;
+const CHUNK_HEADER_BYTES: usize = FOURCC_BYTES + size_of::<u32>();
+const PCM_FORMAT_BYTES: u32 = 16;
+const WAV_HEADER_BYTES: usize = 3 * CHUNK_HEADER_BYTES + FOURCC_BYTES + PCM_FORMAT_BYTES as usize;
+pub(crate) const MAX_PCM_BYTES: usize = u32::MAX as usize - (WAV_HEADER_BYTES - CHUNK_HEADER_BYTES);
 const REAP_GRACE: Duration = Duration::from_secs(1);
 
 pub(crate) async fn normalize(
@@ -79,20 +84,15 @@ pub(crate) async fn normalize(
     let child = decoder.0.as_mut().ok_or_else(Error::internal)?;
     let result = timeout(
         deadline.saturating_sub(started.elapsed()),
-        read_pcm(child, max_pcm_bytes),
+        read_wav(child, max_pcm_bytes),
     )
-    .await;
-    match result {
-        Ok(Ok(pcm)) => wave(pcm),
-        Ok(Err(error)) => {
-            kill_and_reap(child).await;
-            Err(error)
-        }
-        Err(_) => {
-            kill_and_reap(child).await;
-            Err(Error::timeout("Audio processing timed out"))
-        }
+    .await
+    .map_err(|_| Error::timeout("Audio processing timed out"))
+    .flatten();
+    if result.is_err() {
+        kill_and_reap(child).await;
     }
+    result
 }
 
 fn sealed_input(audio: &[u8]) -> Result<File> {
@@ -113,25 +113,31 @@ fn sealed_input(audio: &[u8]) -> Result<File> {
     Ok(file)
 }
 
-async fn read_pcm(child: &mut Child, max_pcm_bytes: usize) -> Result<Vec<u8>> {
+async fn read_wav(child: &mut Child, max_pcm_bytes: usize) -> Result<Vec<u8>> {
     let stdout = child.stdout.take().ok_or_else(Error::internal)?;
-    let mut pcm = Vec::new();
-    stdout
+    let mut wav = wav_header();
+    let pcm_bytes = stdout
         .take(max_pcm_bytes as u64 + 1)
-        .read_to_end(&mut pcm)
+        .read_to_end(&mut wav)
         .await
         .map_err(|_| Error::internal())?;
-    if pcm.len() > max_pcm_bytes {
+    if pcm_bytes > max_pcm_bytes {
         return Err(Error::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Audio duration limit exceeded",
         ));
     }
     let status = child.wait().await.map_err(|_| Error::internal())?;
-    if !status.success() || pcm.is_empty() || pcm.len() % usize::from(BLOCK_ALIGN) != 0 {
+    if !status.success() || pcm_bytes == 0 || !pcm_bytes.is_multiple_of(usize::from(BLOCK_ALIGN)) {
         return Err(Error::invalid_audio());
     }
-    Ok(pcm)
+    let riff_length =
+        u32::try_from(wav.len() - CHUNK_HEADER_BYTES).map_err(|_| Error::internal())?;
+    let data_length = u32::try_from(pcm_bytes).map_err(|_| Error::internal())?;
+    wav[FOURCC_BYTES..CHUNK_HEADER_BYTES].copy_from_slice(&riff_length.to_le_bytes());
+    wav[WAV_HEADER_BYTES - size_of::<u32>()..WAV_HEADER_BYTES]
+        .copy_from_slice(&data_length.to_le_bytes());
+    Ok(wav)
 }
 
 async fn kill_and_reap(child: &mut Child) {
@@ -159,14 +165,13 @@ impl Drop for DecoderChild {
     }
 }
 
-fn wave(pcm: Vec<u8>) -> Result<Vec<u8>> {
-    let length = u32::try_from(pcm.len()).map_err(|_| Error::internal())?;
-    let riff_length = length.checked_add(36).ok_or_else(Error::internal)?;
-    let mut wav = Vec::with_capacity(44 + pcm.len());
+fn wav_header() -> Vec<u8> {
+    let mut wav = Vec::with_capacity(WAV_HEADER_BYTES);
+    // RIFF and data lengths remain zero until the finite PCM payload is complete.
     wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff_length.to_le_bytes());
+    wav.extend_from_slice(&0_u32.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&PCM_FORMAT_BYTES.to_le_bytes());
     wav.extend_from_slice(&1_u16.to_le_bytes());
     wav.extend_from_slice(&CHANNELS.to_le_bytes());
     wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
@@ -174,7 +179,6 @@ fn wave(pcm: Vec<u8>) -> Result<Vec<u8>> {
     wav.extend_from_slice(&BLOCK_ALIGN.to_le_bytes());
     wav.extend_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
     wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&length.to_le_bytes());
-    wav.extend(pcm);
-    Ok(wav)
+    wav.extend_from_slice(&0_u32.to_le_bytes());
+    wav
 }

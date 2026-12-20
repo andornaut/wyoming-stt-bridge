@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use reqwest::Url;
 use tokio::sync::Semaphore;
 
-use crate::audio::PCM_BYTES_PER_SECOND;
+use crate::audio::{MAX_PCM_BYTES, PCM_BYTES_PER_SECOND};
 
 pub(crate) struct Config {
     pub(crate) listen_addr: SocketAddr,
@@ -36,7 +36,7 @@ impl Config {
         let max_audio_seconds = positive("MAX_AUDIO_SECONDS", 300)?;
         let max_pcm_bytes = max_audio_seconds
             .checked_mul(PCM_BYTES_PER_SECOND)
-            .filter(|bytes| u32::try_from(*bytes).is_ok_and(|length| length <= u32::MAX - 36))
+            .filter(|bytes| *bytes <= MAX_PCM_BYTES)
             .context("MAX_AUDIO_SECONDS exceeds the WAV format limit")?;
         let max_concurrent_requests = positive("MAX_CONCURRENT_REQUESTS", 4)?;
         ensure!(
