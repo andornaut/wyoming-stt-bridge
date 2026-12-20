@@ -1,4 +1,9 @@
-use std::{error::Error as _, sync::Arc};
+use std::{
+    error::Error as _,
+    io::{self, Write},
+    sync::Arc,
+    time::Instant,
+};
 
 use axum::{
     Json, Router,
@@ -7,14 +12,14 @@ use axum::{
         DefaultBodyLimit, Multipart, Request, State, multipart::MultipartRejection,
         rejection::BytesRejection,
     },
-    http::{StatusCode, header::CONTENT_LENGTH},
+    http::{Method, StatusCode, header::CONTENT_LENGTH},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http_body_util::LengthLimitError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, time::timeout};
 
 use crate::{
@@ -23,6 +28,9 @@ use crate::{
     error::{Error, Result},
     upstream::{Transcript, Upstream},
 };
+
+const SILLYTAVERN_PATH: &str = "/api/extra/transcribe";
+const OPENAI_PATH: &str = "/v1/audio/transcriptions";
 
 struct App {
     config: Config,
@@ -40,8 +48,8 @@ pub(crate) fn router(config: Config) -> anyhow::Result<Router> {
         permits,
     });
     let transcription_routes = Router::new()
-        .route("/api/extra/transcribe", post(sillytavern))
-        .route("/v1/audio/transcriptions", post(openai))
+        .route(SILLYTAVERN_PATH, post(sillytavern))
+        .route(OPENAI_PATH, post(openai))
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(middleware::from_fn_with_state(state.clone(), bound_request));
 
@@ -51,11 +59,16 @@ pub(crate) fn router(config: Config) -> anyhow::Result<Router> {
         .with_state(state))
 }
 
-async fn bound_request(
-    State(app): State<Arc<App>>,
-    request: Request,
-    next: Next,
-) -> Result<Response> {
+async fn bound_request(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let mut diagnostic = Diagnostic::for_request(&request);
+    let response = process_request(&app, request, next).await.into_response();
+    if let Some(diagnostic) = &mut diagnostic {
+        diagnostic.status = Some(response.status());
+    }
+    response
+}
+
+async fn process_request(app: &App, request: Request, next: Next) -> Result<Response> {
     // Acquire before extracting the body to limit uploads, FFmpeg processes, and upstream calls together.
     let _permit = app.permits.try_acquire().map_err(|_| {
         Error::new(
@@ -92,6 +105,68 @@ async fn bound_request(
     })
     .await
     .map_err(|_| Error::timeout("Request timed out"))?
+}
+
+struct Diagnostic {
+    route: &'static str,
+    started: Instant,
+    status: Option<StatusCode>,
+}
+
+impl Diagnostic {
+    fn for_request(request: &Request) -> Option<Self> {
+        if request.method() != Method::POST {
+            return None;
+        }
+        let route = match request.uri().path() {
+            SILLYTAVERN_PATH => "sillytavern",
+            OPENAI_PATH => "openai",
+            _ => return None,
+        };
+        Some(Self {
+            route,
+            started: Instant::now(),
+            status: None,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct TranscriptionEvent {
+    event: &'static str,
+    route: &'static str,
+    status: Option<u16>,
+    duration_ms: u128,
+    outcome: &'static str,
+}
+
+impl Drop for Diagnostic {
+    fn drop(&mut self) {
+        // A dropped request future has no response status. Log it as cancelled.
+        let outcome = match self.status {
+            Some(status) if status.is_success() => "success",
+            Some(StatusCode::BAD_REQUEST) => "bad_request",
+            Some(StatusCode::PAYLOAD_TOO_LARGE) => "limit_exceeded",
+            Some(StatusCode::UNPROCESSABLE_ENTITY) => "invalid_audio",
+            Some(StatusCode::SERVICE_UNAVAILABLE) => "overload",
+            Some(StatusCode::GATEWAY_TIMEOUT) => "timeout",
+            Some(StatusCode::BAD_GATEWAY) => "upstream_error",
+            Some(StatusCode::INTERNAL_SERVER_ERROR) => "internal_error",
+            Some(_) => "http_error",
+            None => "cancelled",
+        };
+        let event = TranscriptionEvent {
+            event: "transcription",
+            route: self.route,
+            status: self.status.as_ref().map(StatusCode::as_u16),
+            duration_ms: self.started.elapsed().as_millis(),
+            outcome,
+        };
+        let mut stderr = io::stderr().lock();
+        if serde_json::to_writer(&mut stderr, &event).is_ok() {
+            let _ = stderr.write_all(b"\n");
+        }
+    }
 }
 
 #[derive(Deserialize)]
