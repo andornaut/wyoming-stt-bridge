@@ -10,11 +10,11 @@ Release images use version tags and `latest` in GitHub Container Registry.
 
 ```sh
 docker pull ghcr.io/andornaut/wyoming-stt-bridge:latest
-docker pull ghcr.io/andornaut/wyoming-stt-bridge:v0.1.0
 ```
 
-Versioned images are published only after tests pass. `latest` tracks the most
-recent verified release. Pin the image by digest for controlled deployment.
+Versioned images are published only after tests pass. Use a version tag such as
+`v0.1.0` for a specific release. `latest` tracks the most recent verified
+release. Pin the image by digest for controlled deployment.
 
 ## Building
 
