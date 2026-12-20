@@ -1,7 +1,7 @@
 # https://doc.rust-lang.org/cargo/reference/manifest.html
 [package]
 authors = ["andornaut"]
-description = "Speech-to-text compatibility bridge for Wyoming OpenAI Gateway"
+description = "Speech transcription and synthesis bridge for Wyoming OpenAI Gateway"
 edition = "2024"
 license = "MIT"
 name = "wyoming-stt-bridge"
@@ -9,7 +9,7 @@ publish = false
 readme = "README.md"
 repository = "https://github.com/andornaut/wyoming-stt-bridge"
 rust-version = "1.97"
-version = "0.1.0"
+version = "0.2.0"
 
 [lints.rust]
 unsafe_code = "deny"
