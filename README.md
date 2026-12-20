@@ -1,8 +1,20 @@
 # Wyoming STT Bridge
 
-A private speech-to-text HTTP adapter for SillyTavern and LibreChat, written in
+A speech-to-text HTTP adapter for SillyTavern and LibreChat, written in
 Rust with Axum. It converts recordings to finite 16 kHz mono, signed 16-bit PCM
 WAV and forwards them to [Wyoming OpenAI Gateway](https://github.com/Archmonger/Wyoming-OpenAI-Gateway).
+
+## Installation
+
+Release images use version tags and `latest` in GitHub Container Registry.
+
+```sh
+docker pull ghcr.io/andornaut/wyoming-stt-bridge:latest
+docker pull ghcr.io/andornaut/wyoming-stt-bridge:v0.1.0
+```
+
+Versioned images are published only after tests pass. `latest` tracks the most
+recent verified release. Pin the image by digest for controlled deployment.
 
 ## Building
 
@@ -82,3 +94,7 @@ make check
 
 The integration suite uses synthetic recordings and a mock gateway to verify the
 HTTP contract and normalized WAV contents.
+
+## License
+
+[MIT](LICENSE)

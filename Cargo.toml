@@ -3,9 +3,11 @@
 authors = ["andornaut"]
 description = "Speech-to-text compatibility bridge for Wyoming OpenAI Gateway"
 edition = "2024"
+license = "MIT"
 name = "wyoming-stt-bridge"
 publish = false
 readme = "README.md"
+repository = "https://github.com/andornaut/wyoming-stt-bridge"
 rust-version = "1.97"
 version = "0.1.0"
 
