@@ -77,14 +77,6 @@ jobs:
           fi
           case "${lookup,,}" in
             *"manifest unknown"*|*"name unknown"*|*"no such manifest:"*) ;;
-            *denied*|*unauthorized*)
-              # CLEANUP (added 2026-12-20): remove bootstrap exception after GHCR package is public.
-              # The owner confirmed the package was absent before the initial release tag.
-              [[ "$TAG" == v0.1.0 && "$GITHUB_RUN_ATTEMPT" == 1 ]] || {
-                echo "Registry could not confirm that the version tag is absent"
-                exit 1
-              }
-              ;;
             *)
               echo "Registry could not confirm that the version tag is absent"
               exit 1
