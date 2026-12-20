@@ -48,6 +48,9 @@ ignores:
   - AGENTS.md
   - CLAUDE.md
   - GEMINI.md
+  - "**/AGENTS.md"
+  - "**/CLAUDE.md"
+  - "**/GEMINI.md"
 
 # Every rule markdownlint has, then what is given up and why.
 config:
