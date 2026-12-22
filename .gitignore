@@ -1,1 +1,4 @@
 /target/
+/.*-kit/
+/.worktrees/
+/node_modules/

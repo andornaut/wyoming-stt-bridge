@@ -1,0 +1,7 @@
+{
+  "name": "wyoming-stt-bridge",
+  "private": true,
+  "devDependencies": {
+    "@andornaut/coordination-kit": "https://github.com/andornaut/coordination-kit/releases/download/v24.7.0/coordination-kit-24.7.0.tgz"
+  }
+}
