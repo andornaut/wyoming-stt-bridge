@@ -1,0 +1,9 @@
+{
+  "apps": {
+    "wyoming-stt-bridge": {
+      "path": ".",
+      "short": "wy-stt"
+    }
+  },
+  "schema": 2
+}
