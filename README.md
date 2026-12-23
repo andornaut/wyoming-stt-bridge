@@ -52,12 +52,12 @@ Override the check if you change the listen port.
 
 ### API
 
-| Method and path | Request | Response |
-| --- | --- | --- |
-| `POST /api/extra/transcribe` | JSON with base64 `audio_data` and optional `prompt` | `{"text":"..."}` |
-| `POST /v1/audio/transcriptions` | Multipart `file`, optional `model=auto`, `response_format=json`, `language` and `prompt` | `{"text":"..."}` |
-| `POST /v1/audio/speech` | JSON `input`, `model`, `voice`, optional `response_format=mp3` | MP3 (`audio/mpeg`) |
-| `GET /health` | None | HTTP 200 while the bridge is running |
+| Method and path                 | Request                                                                                  | Response                             |
+| ------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------ |
+| `POST /api/extra/transcribe`    | JSON with base64 `audio_data` and optional `prompt`                                      | `{"text":"..."}`                     |
+| `POST /v1/audio/transcriptions` | Multipart `file`, optional `model=auto`, `response_format=json`, `language` and `prompt` | `{"text":"..."}`                     |
+| `POST /v1/audio/speech`         | JSON `input`, `model`, `voice`, optional `response_format=mp3`                           | MP3 (`audio/mpeg`)                   |
+| `GET /health`                   | None                                                                                     | HTTP 200 while the bridge is running |
 
 The JSON endpoint accepts requests regardless of the Content-Type header, as
 required by SillyTavern's KoboldCpp speech recognition. Supported audio formats
@@ -71,35 +71,35 @@ The bridge forwards the input, model and voice, requests WAV and returns MP3.
 Failed audio requests return `{"error":"..."}`. The outcome is the value logged
 in [diagnostics](#diagnostics).
 
-| Status | Outcome | Cause |
-| --- | --- | --- |
-| 400 | `bad_request` | Malformed request or unsupported field value |
-| 413 | `limit_exceeded` | Request, speech input or transcription audio duration over its limit |
-| 422 | `invalid_audio` | Audio that FFmpeg cannot decode |
-| 500 | `internal_error` | Internal audio processing failure |
-| 502 | `upstream_error` | Gateway failure, gateway response or MP3 over its limit, or gateway audio that cannot be encoded |
-| 503 | `overload` | `MAX_CONCURRENT_REQUESTS` reached |
-| 504 | `timeout` | Request, conversion or gateway deadline exceeded |
+| Status | Outcome          | Cause                                                                                            |
+| ------ | ---------------- | ------------------------------------------------------------------------------------------------ |
+| 400    | `bad_request`    | Malformed request or unsupported field value                                                     |
+| 413    | `limit_exceeded` | Request, speech input or transcription audio duration over its limit                             |
+| 422    | `invalid_audio`  | Audio that FFmpeg cannot decode                                                                  |
+| 500    | `internal_error` | Internal audio processing failure                                                                |
+| 502    | `upstream_error` | Gateway failure, gateway response or MP3 over its limit, or gateway audio that cannot be encoded |
+| 503    | `overload`       | `MAX_CONCURRENT_REQUESTS` reached                                                                |
+| 504    | `timeout`        | Request, conversion or gateway deadline exceeded                                                 |
 
 ## Configuration
 
 Set environment variables when starting the server. The defaults suit a private
 container network with Wyoming OpenAI Gateway v0.2.1.
 
-| Environment variable | Default | Purpose |
-| --- | --- | --- |
-| `LISTEN_ADDR` | `0.0.0.0:8080` | HTTP listen address |
-| `UPSTREAM_URL` | `http://wyoming-openai-gateway:8555/v1/audio/transcriptions` | Full gateway transcription URL |
-| `UPSTREAM_SPEECH_URL` | Sibling `speech` path of `UPSTREAM_URL` | Optional gateway speech URL override |
-| `MAX_BODY_BYTES` | `33554432` | Maximum incoming request size (32 MiB) |
-| `MAX_AUDIO_SECONDS` | `300` | Maximum decoded transcription audio duration |
-| `MAX_SPEECH_INPUT_BYTES` | `81920` | Maximum UTF-8 speech input size |
-| `MAX_SPEECH_AUDIO_BYTES` | `33554432` | Maximum gateway WAV and encoded MP3 size (32 MiB) |
-| `MAX_CONCURRENT_REQUESTS` | `4` | Maximum active audio requests |
-| `REQUEST_TIMEOUT_SECONDS` | `120` | Total audio request deadline |
-| `FFMPEG_TIMEOUT_SECONDS` | `30` | Audio conversion deadline |
-| `UPSTREAM_TIMEOUT_SECONDS` | `60` | Gateway request deadline |
-| `MAX_UPSTREAM_RESPONSE_BYTES` | `1048576` | Maximum transcription response size (1 MiB) |
+| Environment variable          | Default                                                      | Purpose                                           |
+| ----------------------------- | ------------------------------------------------------------ | ------------------------------------------------- |
+| `LISTEN_ADDR`                 | `0.0.0.0:8080`                                               | HTTP listen address                               |
+| `UPSTREAM_URL`                | `http://wyoming-openai-gateway:8555/v1/audio/transcriptions` | Full gateway transcription URL                    |
+| `UPSTREAM_SPEECH_URL`         | Sibling `speech` path of `UPSTREAM_URL`                      | Optional gateway speech URL override              |
+| `MAX_BODY_BYTES`              | `33554432`                                                   | Maximum incoming request size (32 MiB)            |
+| `MAX_AUDIO_SECONDS`           | `300`                                                        | Maximum decoded transcription audio duration      |
+| `MAX_SPEECH_INPUT_BYTES`      | `81920`                                                      | Maximum UTF-8 speech input size                   |
+| `MAX_SPEECH_AUDIO_BYTES`      | `33554432`                                                   | Maximum gateway WAV and encoded MP3 size (32 MiB) |
+| `MAX_CONCURRENT_REQUESTS`     | `4`                                                          | Maximum active audio requests                     |
+| `REQUEST_TIMEOUT_SECONDS`     | `120`                                                        | Total audio request deadline                      |
+| `FFMPEG_TIMEOUT_SECONDS`      | `30`                                                         | Audio conversion deadline                         |
+| `UPSTREAM_TIMEOUT_SECONDS`    | `60`                                                         | Gateway request deadline                          |
+| `MAX_UPSTREAM_RESPONSE_BYTES` | `1048576`                                                    | Maximum transcription response size (1 MiB)       |
 
 The bridge exits at startup if a value is invalid. Limits and deadlines must be
 positive integers. Gateway URLs must use `http` or `https`, without credentials
@@ -126,6 +126,7 @@ Each audio request produces a `transcription` or `synthesis` JSON event on
 standard error with its fixed route identifier, HTTP status, duration in
 milliseconds and outcome:
 
+<!-- prettier-ignore -->
 ```json
 {"event":"transcription","route":"sillytavern","status":200,"duration_ms":850,"outcome":"success"}
 ```
@@ -151,12 +152,12 @@ make check
 The integration suite uses synthetic recordings and a mock gateway to verify the
 HTTP contracts, normalized WAV contents and MP3 speech output.
 
-| Environment variable | Default | Purpose |
-| --- | --- | --- |
-| `RUST_IMAGE` | Image pinned in `tests/container/Dockerfile` | Rust base image |
-| `CHECK_MEMORY` | `4g` | Container memory limit |
-| `CHECK_SCRATCH_SIZE` | `4g` | Scratch filesystem size |
-| `CHECK_TIMEOUT_SECONDS` | `900` | Check deadline |
+| Environment variable    | Default                                      | Purpose                 |
+| ----------------------- | -------------------------------------------- | ----------------------- |
+| `RUST_IMAGE`            | Image pinned in `tests/container/Dockerfile` | Rust base image         |
+| `CHECK_MEMORY`          | `4g`                                         | Container memory limit  |
+| `CHECK_SCRATCH_SIZE`    | `4g`                                         | Scratch filesystem size |
+| `CHECK_TIMEOUT_SECONDS` | `900`                                        | Check deadline          |
 
 ### Releasing
 
