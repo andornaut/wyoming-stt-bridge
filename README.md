@@ -142,7 +142,7 @@ See [Cargo.toml](Cargo.toml) for dependencies and the minimum Rust version.
 
 ### Running the tests
 
-`make check` requires Docker. It runs formatting, lint, dependency and Markdown
+`make check` requires Docker. It runs formatting (rustfmt, Ruff and Prettier), lint, dependency and Markdown
 checks, tests and a release build in an isolated container:
 
 ```sh
