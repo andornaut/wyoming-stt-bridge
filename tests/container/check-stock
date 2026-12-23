@@ -55,7 +55,7 @@ fi
 find "${scratch}/source" -type d -exec chmod a+rx {} +
 find "${scratch}/source" -type f -exec chmod a+r {} +
 
-image=$(docker build --quiet --build-arg "RUST_IMAGE=${RUST_IMAGE:-rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f}" \
+image=$(docker build --quiet ${RUST_IMAGE:+--build-arg "RUST_IMAGE=${RUST_IMAGE}"} \
     - < "${checkout}/tests/container/Dockerfile")
 status=0
 timeout --foreground "${CHECK_TIMEOUT_SECONDS:-900}" docker run --rm \
