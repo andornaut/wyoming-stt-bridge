@@ -12,9 +12,7 @@ cargo deny --all-features check
 cargo test --locked --offline
 cargo build --locked --offline --release
 python3 tests/native/integration.py /scratch/target/release/wyoming-stt-bridge
-mkdir -p /scratch/markdown
-cp tests/container/package.json tests/container/package-lock.json /scratch/markdown/
-npm ci --prefix /scratch/markdown --ignore-scripts --maxsockets=1 --no-audit --no-fund
-/scratch/markdown/node_modules/.bin/prettier --check .
-/scratch/markdown/node_modules/.bin/markdownlint-cli2
+npm ci --prefix tests/container --ignore-scripts --maxsockets=1 --no-audit --no-fund
+npm --prefix tests/container run lint:node
+npm --prefix tests/container run lint:markdown
 shellcheck tests/container/check-stock tests/container/check-image tests/native/check
