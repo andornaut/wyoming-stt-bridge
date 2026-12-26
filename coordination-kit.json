@@ -1,9 +1,17 @@
 {
-  "apps": {
+  "projects": {
     "wyoming-stt-bridge": {
       "path": ".",
       "short": "wy-stt"
     }
   },
-  "schema": 3
+  "schema": 4,
+  "launch": {
+    "mode": "bypass",
+    "harnesses": {
+      "claude": {
+        "remoteControl": true
+      }
+    }
+  }
 }
