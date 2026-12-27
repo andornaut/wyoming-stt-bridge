@@ -5,13 +5,5 @@
       "short": "wy-stt"
     }
   },
-  "schema": 4,
-  "launch": {
-    "mode": "bypass",
-    "harnesses": {
-      "claude": {
-        "remoteControl": true
-      }
-    }
-  }
+  "schema": 4
 }
